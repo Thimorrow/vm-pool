@@ -8,6 +8,7 @@ socket.getfqdn = lambda *_: "localhost"
 
 root = Path(os.environ["FAKE_ROOT"])
 args = sys.argv[1:]
+key_input = False
 ib = Path(sys.argv[0]).name == "instabox"
 hvn = Path(sys.argv[0]).name == "hvn"
 ssh = Path(sys.argv[0]).name == "ssh"
@@ -20,8 +21,13 @@ elif ssh:
         args = ["forward", args[-1].removesuffix(".hvn"), "--bind", "127.0.0.1",
                 "--local", port, "--remote", "3773"]
     else:
-        assert args[-1].startswith("runuser -u user -- timeout")
-        args = ["exec", args[-2].removesuffix(".hvn")]
+        import shlex
+        key_input = args[-1].startswith("runuser -u user -- bash -ec")
+        if key_input:
+            args = ["exec", args[-2].removesuffix(".hvn"), shlex.split(args[-1])[-1]]
+        else:
+            assert args[-1].startswith("runuser -u user -- timeout")
+            args = ["exec", args[-2].removesuffix(".hvn")]
 elif not ib:
     assert [args.pop(0), args.pop(0)] == ["--json", "--no-update"]
 cmd = args.pop(0)
@@ -90,6 +96,7 @@ if ib:
         local, remote = args[1].split(":")
         args = [args[0], "--bind", "127.0.0.1", "--local", local, "--remote", remote]
     elif cmd == "exec":
+        key_input = "--stdin" in args
         assert args[-2] == "--"
         if args[-1].startswith("codex login status"):
             out({"exitCode": int((root / "signed-out").exists()), "stdout": ""})
@@ -106,10 +113,6 @@ if cmd == "fork":
     name = f"bx_{port}"
     bindir = root / name / ".local/bin"; bindir.mkdir(parents=True)
     (bindir / "t3").symlink_to(Path(__file__).with_name("worker-t3"))
-    shutil.copytree(Path(__file__).parent.parent / "boat-ts", root / name / ".local/boat-ts")
-    ts = root / name / ".local/boat-ts"
-    (ts / "binaries.sha256").write_text("".join(
-        f"{hashlib.sha256((ts / n).read_bytes()).hexdigest()}  {n}\n" for n in ("tailscale", "tailscaled")))
     save(name, {"id": name, "state": "starting", "labels": labels(), "port": port, "environment": option("--environment")})
     if (root / "lose-reply").exists(): out({"event": "error", "error": "network", "status": None}, 1)
     out({"id": name, "status": "forking"})
@@ -138,21 +141,28 @@ if cmd == "resume":
 if cmd == "files":
     assert args[0] == "put"; box(args[1]); shutil.copy(args[2], args[3]); out({"ok": True})
 if cmd == "exec":
-    if ssh: args.append(sys.stdin.read())
+    if ssh and not key_input: args.append(sys.stdin.read())
     if box(args[-2])["state"] != ("running" if ssh or hvn else "ready"): out({"event": "error", "error": "not running", "status": 409}, 1)
     detach = "--detach" in args
     name, command = args[-2:]
     port = str(box(name)["port"])
+    if not (root / name / '.local/boat-ts').exists():
+        shutil.copytree(Path(__file__).parent.parent / "boat-ts", root / name / ".local/boat-ts")
+        ts = root / name / ".local/boat-ts"
+        (ts / "binaries.sha256").write_text("".join(
+            f"{hashlib.sha256((ts / n).read_bytes()).hexdigest()}  {n}\n" for n in ("tailscale", "tailscaled")))
     env = {**os.environ, "HOME": str(root / name), "FAKE_ENV_ID": "env-" + ("same" if (root / "same-id").exists() else name)}
     command = command.replace("--port 3773", "--port " + port).replace('"port":3773', '"port":' + port)
     command = command.replace('"$HOME/.local/bin/vm-pool-worker"', '"$FAKE_WORKER"')
+    command = command.replace("/tmp/boat-ts", str(root / name / "test-ts"))
     if detach:
         p = subprocess.Popen(["bash", "-c", command], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for pids in (root / "pids", root / name / "pids"):
             with pids.open("a") as f: f.write(f"{p.pid}\n")
         out({"processId": p.pid})
-    p = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True)
+    p = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True,
+                       input=sys.stdin.read() if key_input else None)
     if ssh:
         print(p.stdout, end="")
         raise SystemExit(p.returncode)

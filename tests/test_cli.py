@@ -423,6 +423,31 @@ class CliTest(unittest.TestCase):
         self.cli("maintain", code=1)
         self.assertEqual(len(self.calls("resume")), 2)
 
+    def test_cloud_tailnet(self):
+        for cloud in ("heaven", "instabox"):
+            with self.subTest(cloud=cloud):
+                (self.home / ".config/boat-pool/config.json").unlink()
+                path = self.home / "cloud.env"
+                path.write_text("TS_CLIENT_ID=id\nTS_CLIENT_SECRET=SECRET\nTS_TAILNET_ID=tn-1\n")
+                path.chmod(0o600)
+                self.cli("init", "--cloud", cloud, "--tailscale", str(path))
+                if cloud == "instabox":
+                    self.fixed_machine()
+                else:
+                    self.heaven()
+                job = self.cli("start", "--cloud", cloud, "@scratch", "-", "codex")["jobs"][0]
+                self.assertEqual(job["host"], f"{cloud}-{job['job']}.tail1.ts.net")
+                self.assertIsNone(job["port"])
+                self.assertIsNone(job["tunnel_pid"])
+                name = job["job"]
+                self.cli("pause", name)
+                self.assertFalse(json.loads((self.box(job).parent / ".local/boat-ts/state.json").read_text())["signed_in"])
+                self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+                self.cli("collect", name)
+                self.cli("close", name)
+                self.assertFalse(self.links())
+                self.assertNotIn("SECRET", (self.root / "calls").read_text())
+
     def test_tailscale(self):
         self.use_tailscale()
         job = self.scratch()

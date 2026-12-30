@@ -1,6 +1,6 @@
 # Connect through Tailscale
 
-By default each worker needs a port forward from your machine. With Tailscale, a worker joins your private network instead. Its T3 address then also works from your other devices in the tailnet, for example your phone. Each device still has to pair with T3.
+Boat, Heaven and InstaBox share the same Tailscale configuration. By default each worker needs a port forward from your machine. With Tailscale, a worker joins your private network instead. Its T3 address then also works from your other devices in the tailnet, for example your phone. Each device still has to pair with T3.
 
 ## 1. Prepare the tailnet
 
@@ -38,10 +38,19 @@ tailscale status --json | jq -r .CurrentTailnet.StableID
 vm-pool init --force --template "$TEMPLATE" --environment pool-workers --tailscale "$HOME/.config/boat-pool/tailscale.env"
 ```
 
-New workers now use Tailscale. Existing jobs keep the connection they started with. To go back, close all Tailscale jobs first, then run the command without `--tailscale`. Until then, `reconnect` needs the credentials file.
+For a standalone pool choose one of the following instead. Omit `--force` when setting up a new pool. When changing a configuration, repeat the access level and other options that you want to keep.
+
+```sh
+vm-pool init --cloud heaven --tailscale "$HOME/.config/boat-pool/tailscale.env" --force
+vm-pool init --cloud instabox --tailscale "$HOME/.config/boat-pool/tailscale.env" --force
+```
+
+All new workers use Tailscale. Existing SSH links keep working until you run `reconnect JOB` on Heaven or InstaBox. That command unlinks the old address and reconnects through MagicDNS. Wait for active turns to finish first. A failed tailnet connection does not silently fall back to a local port forward. To go back, close the Tailscale jobs before removing the option.
+
+In T3, check that the address contains the worker's MagicDNS name and port 3773. There should be no local tunnel PID. The phone needs Tailscale and its own T3 pairing. While a worker is running its T3 connection does not depend on a Mac port forward. The controller still handles starts, automatic backups and idle pauses.
 
 ## What reaches the worker
 
-The OAuth credentials stay on your machine. For each worker, vm-pool requests a key that works once and expires after five minutes. The worker reads it from a file that is deleted right after sign-in. The node is ephemeral and keeps its state in memory, so it leaves the tailnet when the worker is closed or paused. Tailscale runs in user space and forwards only port 3773.
+The OAuth credentials stay on your machine. For each worker, vm-pool requests a key that works once and expires after five minutes. On Heaven and InstaBox it travels over standard input. Boat uses its private file channel. The worker reads it from a file that is deleted right after sign-in. The node is ephemeral and keeps its state in memory, so it leaves the tailnet when the worker is closed or paused. Tailscale runs in user space and forwards only port 3773.
 
 Workers need the x86-64 build of Tailscale 1.106.6. vm-pool downloads it and checks its SHA-256. To save that step on every start, keep the binaries in your template under `~/.local/boat-ts`, together with a `binaries.sha256` file made by `sha256sum tailscale tailscaled`. Do not sign in on the template.

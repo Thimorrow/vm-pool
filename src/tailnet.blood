@@ -91,20 +91,45 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
     check_local(net)?
     let installed = worker(sandbox, "tailscale_install", "{}", 180)?
     if !true_at(installed, "running") {
-        boat(["exec", "--detach", sandbox.clone(),
-            "umask 077; cd ~/.local/boat-ts && exec ./tailscaled --tun=userspace-networking --state=mem: --socket=$$HOME/.local/boat-ts/tailscaled.sock > daemon.log 2>&1"], 120)?
+        let cmd = "umask 077; cd ~/.local/boat-ts && exec ./tailscaled --tun=userspace-networking --state=mem: --socket=$$HOME/.local/boat-ts/tailscaled.sock > daemon.log 2>&1"
+        if job.instabox {
+            ib(["exec",sandbox.clone(),"--background","--",cmd])?
+        } else if !job.heaven_project.is_empty() {
+            heaven(job.heaven_project,["exec",sandbox.clone(),"--detach","--","runuser -u user -- bash -ec ${quote(cmd)}"])?
+        } else {
+            // Boat can replace the home mount during hydration. Keep the socket off that mount.
+            let start = r##"set -eu; umask 077; dir=/tmp/boat-ts; mkdir -p "$dir"; test ! -L "$dir"; test -O "$dir"; chmod 700 "$dir"; cd "$HOME/.local/boat-ts"; exec ./tailscaled --tun=userspace-networking --state=mem: --socket=/tmp/boat-ts/tailscaled.sock >/tmp/boat-ts/daemon.log 2>&1"##
+            boat(["exec","--detach",sandbox.clone(),start],120)?
+            let alias = r##"set -eu; cd "$HOME/.local/boat-ts"; ln -sfn /tmp/boat-ts/tailscaled.sock tailscaled.sock"##
+            if remote(sandbox,alias,30)? is .Err(_) { fail Fault {message:"cannot link the Boat socket"} }
+        }
     }
-    let name = "boat-${job.job}"
+    let provider = if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
+    let name = "$provider-${job.job}"
     if !true_at(worker(sandbox, "tailscale_signed_in", "{}", 60)?, "signed_in") {
-        // Only this one-time key reaches the worker, as a file that is removed after use.
         let suffix = hex_id(8)?
-        let dir = job_dir(job.job)?
-        let local = "$dir/key-$suffix"
         let distant = "/tmp/boat-pool-key-$suffix"
-        write_private(local, auth_key(net)?)?
-        defer std.sys.Fs.remove(local) ?? ()
-        boat(["files", "put", sandbox.clone(), local.clone(), distant.clone()], 120)?
-        worker(sandbox, "tailscale_up", std.json.encode(UpParams { key: distant, hostname: name.clone() }), 90)?
+        let key = auth_key(net)?
+        if job.instabox || !job.heaven_project.is_empty() {
+            // The one-use key is stdin, never an argument, a job record or a log entry.
+            let body = "set -euC; umask 077; trap 'rm -f $distant' EXIT; cat > $distant; ~/.local/boat-ts/tailscale --socket=$$HOME/.local/boat-ts/tailscaled.sock up --auth-key=file:$distant --accept-dns=false --accept-routes=false --hostname=$name --timeout=45s >/dev/null"
+            let args = heaven_ssh()
+            if job.instabox {
+                args = ["instabox","exec","--json",sandbox.clone(),"--stdin","--timeout","60","--",body.clone()]
+            } else {
+                args.push("${heaven_id(job)?}.hvn")
+                args.push("runuser -u user -- bash -ec ${quote(body)}")
+            }
+            let out = run(args,90,.Some(key))?
+            if !succeeded(out) { fail Fault {message:"Tailscale sign-in failed on $provider"} }
+        } else {
+            let dir = job_dir(job.job)?
+            let local = "$dir/key-$suffix"
+            write_private(local, key)?
+            defer std.sys.Fs.remove(local) ?? ()
+            boat(["files", "put", sandbox.clone(), local.clone(), distant.clone()], 120)?
+            worker(sandbox, "tailscale_up", std.json.encode(UpParams { key: distant, hostname: name.clone() }), 90)?
+        }
     }
     let node = worker(sandbox, "tailscale_serve", std.json.encode(ServeParams { port: REMOTE_PORT }), 60)?
     if text_at(node, "tailnet") != .Some(net.tailnet.clone()) {
@@ -129,4 +154,11 @@ pub fn wait_reachable(url: str, ip: str) needs { std.sys.Clock, std.sys.Process 
         sleep_ms(500)
     }
     fail Fault { message: "T3 is not reachable through Tailscale; check MagicDNS and the access rules for TCP port $REMOTE_PORT" }
+}
+
+/// A suspended VM may preserve RAM. End its ephemeral session before the next lease.
+pub fn leave_tailnet(job: Job) needs { std.sys.Process } fails { Fault } {
+    if job.tailscale && job.host.is_some() {
+        let _ = worker(need(job.sandbox,"sandbox")?, "tailscale_logout", "{}", 60)?
+    }
 }

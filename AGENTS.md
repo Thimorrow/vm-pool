@@ -6,6 +6,8 @@ If you're editing vm-pool itself, use the [offline tests](README.md#tests). If y
 
 Check that [the native Linux worker](docs/worker.md) is installed on the template or dedicated machine. Keep worker binaries outside project checkouts.
 
+With [Tailscale](docs/tailscale.md) enabled, verify the worker's MagicDNS address in T3 on any cloud. Leave active SSH jobs connected until their next reconnect.
+
 ## Use the requested cloud
 
 Boat remains the default. Keep the provider, cloud and access level the user selected. Never fall back to another cloud. For trusted scratch work on InstaBox follow [the setup guide](docs/instabox.md). Check `vm-pool status` and `vm-pool instabox-workers`, then use `vm-pool start --cloud instabox @scratch - PROVIDER`. A suspended machine with an active job is reserved. Use only the returned job ID for job commands.

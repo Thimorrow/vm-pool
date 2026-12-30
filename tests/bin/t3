@@ -16,7 +16,7 @@ if args[0] == "link":
     if ".ts.net:3773" in url:  # find the worker with this tailnet name
         for state in store.parent.glob("*/.local/boat-ts/state.json"):
             node = json.loads(state.read_text())
-            if node["name"] in url: address = f"http://127.0.0.1:{node['port']}"
+            if node.get("signed_in") and node["name"] in url: address = f"http://127.0.0.1:{node['port']}"
     found = urllib.request.urlopen(address + "/fake-id").read().decode()
     if found not in [e["environmentId"] for e in links]:  # existing links are left as they are
         links.append({"label": "worker", "urls": [url + "/"], "access": args[4], "status": "online",

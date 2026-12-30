@@ -47,7 +47,7 @@ vm-pool instabox-workers
 vm-pool start --cloud instabox @scratch - codex
 ```
 
-Use the returned job ID and checkout path. The pool checks for enough suspended machines before reserving the batch. It requires at least USD 0.10 remaining included credit per requested worker. This check cannot cap spending. A local SSH tunnel connects T3. Check the provider and model in T3 before assigning work.
+Use the returned job ID and checkout path. The pool checks for enough suspended machines before reserving the batch. It requires at least USD 0.10 remaining included credit per requested worker. This check cannot cap spending. T3 uses a local SSH tunnel by default. Enable [Tailscale](tailscale.md) for a direct private address. Check the provider and model in T3 before assigning work.
 
 - `vm-pool pause JOB` backs up an idle job and keeps its reservation.
 - `vm-pool reconnect JOB` continues that job. For expired logins, sign in on the same machine and reconnect.

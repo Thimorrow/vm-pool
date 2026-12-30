@@ -659,8 +659,8 @@ pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started ne
     } else if cloud == "boat" {
         if config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
         check_environment(environment_for(repo, config))?
-        if config.tailscale is .Some(path) { check_tailnet(path)? }
     }
+    if config.tailscale is .Some(path) { check_tailnet(path)? }
     let forks = fork_all(repo, sha, providers, config, cloud)?
     // One process per worker connects them at the same time, each under the lock of its job.
     let program = self_path()?
@@ -724,7 +724,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             sha: sha.clone(), created: now.clone(), phase: "forking", error: .None, sandbox: .None, checkout: .None,
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
-            linked: .None, active: now, tailscale: cloud == "boat" && config.tailscale.is_some(), instabox: fixed,
+            linked: .None, active: now, tailscale: config.tailscale.is_some(), instabox: fixed,
             heaven_project: project.clone(), heaven_source: source.clone(),
         }
         if fixed {
@@ -779,6 +779,14 @@ pub fn reconnect(name: str) -> Job needs { Machine } fails { Fault } {
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
     if job.phase == "releasing" { fail Fault { message: "retry close to finish releasing the worker" } }
+    if !job.tailscale && config.tailscale.is_some() && (job.instabox || !job.heaven_project.is_empty()) {
+        check_tailnet(need(config.tailscale,"Tailscale configuration")?)?
+        disconnect(mut job)?
+        job.port = .None
+        job.host = .None
+        job.tailscale = true
+        job.save()?
+    }
     connect_recorded(mut job, config)?
     job
 }
@@ -923,6 +931,7 @@ pub fn pause_worker(name: str) -> Job needs { Machine } fails { Fault } {
         require_idle(job)?
     }
     disconnect(mut job)?
+    leave_tailnet(job)?
     if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
     job.phase = "paused"
     job.save()?
@@ -943,6 +952,7 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
             if job.launched {
                 worker(need(job.sandbox, "sandbox")?, "retire", std.json.encode(JobParams { job: name.clone() }), 60)?
             }
+            leave_tailnet(job)?
             job.phase = "releasing"
             job.save()?
         }

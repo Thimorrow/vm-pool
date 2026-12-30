@@ -8,9 +8,9 @@ Manage isolated T3 Code workers on Boat, Heaven and InstaBox. Results are JSON.
 
   init --template BOX --environment NAME [--access LEVEL] [--tailscale FILE] [--force]
                                  write the private user configuration
-  init --cloud heaven            configure a standalone Heaven pool
+  init --cloud heaven [--tailscale FILE] [--force]
   start --cloud heaven [--no-login] OWNER/REPO SHA PROVIDER...
-  init --cloud instabox          configure a standalone InstaBox pool
+  init --cloud instabox [--tailscale FILE] [--force]
   instabox-workers               list dedicated machines and reservations
   start --cloud heaven [--no-login] @scratch - PROVIDER...
   start --cloud instabox @scratch - PROVIDER...
@@ -47,12 +47,7 @@ priv struct Usage { message: str }
 
 priv fn init(args: Vec<str>) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault, Usage } {
-    if args.len() == 3 && args[1] == "--cloud" && args[2] == "heaven" {
-        return std.json.encode(init_config("heaven-only", "heaven-only", "approval-required", .None, false)?)
-    }
-    if args.len() == 3 && args[1] == "--cloud" && args[2] == "instabox" {
-        return std.json.encode(init_config("instabox-only", "instabox-only", "approval-required", .None, false)?)
-    }
+    let cloud = ""
     let template = ""
     let environment = ""
     let access = "approval-required"
@@ -64,9 +59,10 @@ priv fn init(args: Vec<str>) -> str
         if name == "--force" {
             force = true
             i += 1
-        } else if "--template --environment --access --tailscale".split(" ").contains(name) && i + 1 < args.len() {
+        } else if "--cloud --template --environment --access --tailscale".split(" ").contains(name) && i + 1 < args.len() {
             let value = args[i + 1].clone()
-            if name == "--template" { template = value }
+            if name == "--cloud" { cloud = value }
+            else if name == "--template" { template = value }
             else if name == "--environment" { environment = value }
             else if name == "--access" { access = value }
             else { tailscale = value }
@@ -74,6 +70,13 @@ priv fn init(args: Vec<str>) -> str
         } else {
             fail Usage { message: "unexpected or incomplete argument: $name" }
         }
+    }
+    if !cloud.is_empty() {
+        if (cloud != "instabox" && cloud != "heaven") || !template.is_empty() || !environment.is_empty() {
+            fail Usage { message: "choose a standalone cloud or a Boat template" }
+        }
+        template = "$cloud-only"
+        environment = template.clone()
     }
     if template.is_empty() || environment.is_empty() {
         fail Usage { message: "init needs --template and --environment" }

@@ -112,7 +112,7 @@ Boat keeps stopped sandboxes for 14 days. The service checks the template every 
 `vm-pool init` writes `~/.config/boat-pool/config.json`. Change settings with `init --force`. It preserves the pool ID and repository overrides, but resets omitted options.
 
 - `--access` sets permissions for new T3 links. Choose `read-only`, `approval-required` (default), `auto-accept-edits`, `auto` or `full-access`.
-- `--tailscale FILE` switches new workers from local port forwarding to [Tailscale](docs/tailscale.md). Use an absolute path to the private credentials file. Keep it configured to reconnect those jobs.
+- `--tailscale FILE` switches new Boat, Heaven and InstaBox workers from local port forwarding to [Tailscale](docs/tailscale.md). Use an absolute path to the private credentials file. Keep it configured to reconnect those jobs.
 
 To give a repository its own Boat environment, merge this into `config.json`.
 

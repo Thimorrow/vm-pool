@@ -1,6 +1,6 @@
 # Temporary Heaven workers
 
-Each job gets a new medium sandbox cloned from a private snapshot. The controller checks credit, snapshot identity and machine labels. A local SSH tunnel connects T3 on loopback. Keep the same Heaven project selected until the jobs are closed.
+Each job gets a new medium sandbox cloned from a private snapshot. The controller checks credit, snapshot identity and machine labels. T3 uses a local SSH tunnel by default. Enable [Tailscale](tailscale.md) for a direct private address. Keep the same Heaven project selected until the jobs are closed.
 
 ## Prepare a snapshot once
 

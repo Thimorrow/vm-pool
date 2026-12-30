@@ -59,6 +59,7 @@ priv fn sweep_job(mut job: Job, config: Config) -> str needs { Machine } fails {
     if owned(job, config)? == "running" { return action }
     if job.instabox || !job.heaven_project.is_empty() {
         disconnect(mut job)?
+        leave_tailnet(job)?
         if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
         job.phase = "paused"
         job.save()?
