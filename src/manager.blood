@@ -38,7 +38,7 @@ pub struct Closed {
 }
 
 @derive(std.Json)
-priv struct CheckoutParams { job: str, name: str, origin: Option<str>, sha: Option<str>, provider: str }
+priv struct CheckoutParams { job: str, name: str, origin: Option<str>, sha: Option<str>, provider: str, heaven: bool }
 @derive(std.Json)
 priv struct ProbeParams { job: str, path: str, port: u64, environment: Option<str> }
 @derive(std.Json)
@@ -108,6 +108,7 @@ pub fn owned(job: Job, config: Config) -> str needs { std.sys.Process } fails { 
 /// Like `owned`, and also returns when Boat stops the sandbox by itself, or "".
 pub fn owned_until(job: Job, config: Config) -> (str, str) needs { std.sys.Process } fails { Fault } {
     let id = need(job.sandbox, "sandbox")?
+    if !job.heaven_project.is_empty() { return (heaven_state(job, config)?, "") }
     if job.instabox { return (ib_state(job, config)?, "") }
     let info = boat(["info", id.clone()], 120)?
     let ours = false
@@ -156,6 +157,15 @@ priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
     {
         let guard = pool_lock()?
         defer std.sys.Fs.close_quiet(move guard)
+        if !job.heaven_project.is_empty() {
+            check_slots(1, job.job)?
+            heaven_credit(job.heaven_project, 1)?
+            let op = if state == "archived" { "resume" } else { "start" }
+            job.phase = "resuming"
+            job.save()?
+            heaven(job.heaven_project, [op, heaven_id(job)?, "--stop-after", "2h", "--queue-timeout", "60s"])?
+            return
+        }
         if job.instabox {
             check_slots(1, job.job)?
             ib_credit(1)?
@@ -187,15 +197,19 @@ priv fn is_sandbox_id(id: str) -> bool { is_name(id, "_-") }
 /// Finds the fork of a job whose ID was lost, by its unique labels.
 priv fn find_sandbox(mut job: Job, config: Config) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
-    let found = boat(["list", "--label", "pool=${config.pool}", "--label", "job=${job.job}"], 120) catch {
-        // Only a missing sandbox may count as gone, not a failed search.
-        Fault { message, .. } => fail Fault { message },
+    let found = if !job.heaven_project.is_empty() {
+        heaven(job.heaven_project, ["list", "--label", "pool:${config.pool}", "--label", "job:${job.job}"])?
+    } else {
+        boat(["list", "--label", "pool=${config.pool}", "--label", "job=${job.job}"], 120) catch {
+            // Only a missing sandbox may count as gone, not a failed search.
+            Fault { message, .. } => fail Fault { message },
+        }
     }
     let .Some(boxes) = found.get_view("sandboxes") else { fail Fault { message: "boat list returned no sandboxes" } }
     if !boxes.is_array() || boxes.len() > 1 { fail Fault { message: "cannot identify the sandbox of this job" } }
     let .Some(box) = boxes.at_view(0) else { return false }
-    let id = text_at(box, "id") ?? ""
-    if !is_sandbox_id(id) { fail Fault { message: "boat list returned an invalid sandbox ID" } }
+    let id = text_at(box, if job.heaven_project.is_empty() { "id" } else { "sandbox" }) ?? ""
+    if !is_sandbox_id(id) { fail Fault { message: "cloud returned an invalid sandbox ID" } }
     job.sandbox = .Some(id)
     owned(job, config) catch { Fault { message, .. } => fail Fault { message } }
     job.save()?
@@ -206,6 +220,12 @@ priv fn find_sandbox(mut job: Job, config: Config) -> bool
 
 priv fn tunnel_args(job: Job) -> Vec<str> {
     let port = job.port ?? 0
+    if !job.heaven_project.is_empty() {
+        let args = heaven_ssh()
+        let id = job.sandbox.clone() ?? ""
+        for arg in ["-N", "-oExitOnForwardFailure=yes", "-L", "127.0.0.1:$port:127.0.0.1:$REMOTE_PORT", "$id.hvn"] { args.push(arg.clone()) }
+        return args
+    }
     if job.instabox {
         return ["instabox", "port-forward", job.sandbox.clone() ?? "", "$port:$REMOTE_PORT"]
     }
@@ -219,6 +239,11 @@ priv fn tunnel_alive(job: Job) -> bool needs { std.sys.Process } fails { Fault }
     if pid < 2 || job.port.is_none() || job.sandbox.is_none() { return false }
     let shown = run(["ps", "-ww", "-o", "args=", "-p", "$pid"], 10, .None)?
     let args = tunnel_args(job)
+    if !job.heaven_project.is_empty() {
+        let port = job.port ?? 0
+        let id = heaven_id(job)?
+        return shown.stdout.trim().ends_with("-N -oExitOnForwardFailure=yes -L 127.0.0.1:$port:127.0.0.1:$REMOTE_PORT $id.hvn")
+    }
     if job.instabox {
         let id = job.sandbox.clone() ?? ""
         let port = job.port ?? 0
@@ -311,13 +336,13 @@ priv fn open_tunnel(mut job: Job) needs { Machine } fails { Fault } {
         reset_sigpipe: true,
         detached: true,
     }
-    let child = std.sys.spawn_io(cmd, options) catch { _ => fail Fault { message: "cannot run boat forward" } }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => fail Fault { message: "cannot run port forward" } }
     job.tunnel_pid = .Some(child.pid().to_u64())
     match std.sys.IoChild.detach(move child) {
         .Ok(_) => {},
         .Err(std.sys.IoDetachError { child: kept, error: _ }) => {
             std.sys.IoChild.abort(move kept)
-            fail Fault { message: "cannot detach boat forward" }
+            fail Fault { message: "cannot detach port forward" }
         },
     }
     job.save()?
@@ -475,12 +500,13 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         }
     }
     if job.checkout.is_none() {
-        let params = CheckoutParams { job: job.job.clone(), name: "scratch", origin: .None, sha: .None, provider: job.provider.clone() }
+        let params = CheckoutParams { job: job.job.clone(), name: "scratch", origin: .None, sha: .None, provider: job.provider.clone(), heaven: !job.heaven_project.is_empty() }
         if job.repo != "@scratch" {
             params.name = job.repo[(job.repo.find("/") ?? 0) + 1..job.repo.len()].clone()
             params.origin = .Some("https://github.com/${job.repo}.git")
             params.sha = .Some(job.sha.clone())
         }
+        if params.heaven { params.name = job.repo.clone() }
         let made = worker(sandbox, "checkout", std.json.encode(params), 600)?
         job.checkout = text_at(made, "checkout")
         job.base = text_at(made, "base")
@@ -500,7 +526,10 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         let home = need(job.remote_state, "remote state")?
         let pid_file = quote("$home/t3.pid")
         let launch = "cd $path && echo $$$$ > $pid_file && exec ~/.local/bin/t3 --host 127.0.0.1 --port $REMOTE_PORT --no-browser --auto-bootstrap-project-from-cwd"
-        if job.instabox {
+        if !job.heaven_project.is_empty() {
+            let cmd = quote(launch)
+            heaven(job.heaven_project, ["exec", sandbox.clone(), "--detach", "--", "runuser -u user -- bash -ec $cmd"])?
+        } else if job.instabox {
             ib(["exec", sandbox.clone(), "--background", "--", launch])?
         } else {
             boat(["exec", "--detach", sandbox.clone(), launch], 120)?
@@ -589,6 +618,20 @@ priv fn environment_for(repo: str, config: Config) -> str {
     config.environment.clone()
 }
 
+priv fn create_heaven(mut job: Job, config: Config, snapshot: str) needs { Machine } fails { Fault } {
+    let name = "t3-${job.job}"
+    let result: Result<std.json.Value, Fault> = try heaven(job.heaven_project, ["create", "--snapshot", snapshot.clone(),
+        "--name", name.clone(), "--label", "pool:${config.pool}", "--label", "job:${job.job}",
+        "--stop-after", "2h", "--queue-timeout", "60s", "--idempotency-key", name])
+    if result is .Ok(box) { job.sandbox = text_at(box, "sandbox") }
+    if job.sandbox.is_none() {
+        if !find_sandbox(mut job, config)? { fail Fault { message: "Heaven create unconfirmed; check status before retrying" } }
+    } else {
+        job.save()?
+        let _ = heaven_state(job, config)?
+    }
+}
+
 priv fn fork_job(mut job: Job, config: Config)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
     let reply = boat(["fork", config.template.clone(), "--environment", environment_for(job.repo, config), "--ttl", "$TTL",
@@ -608,17 +651,17 @@ priv fn check_slots(count: u64, exclude: str) needs { std.sys.Env, std.sys.Fs } 
     if total > MAX_WORKERS { fail Fault { message: "a pool can have at most $MAX_WORKERS running workers" } }
 }
 
-pub fn start(repo: str, sha: str, providers: Vec<str>, fixed: bool) -> Started needs { Machine } fails { Fault } {
+pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started needs { Machine } fails { Fault } {
     check_target(repo, sha, providers)?
     let config = load_config()?
-    if fixed {
+    if cloud == "instabox" {
         if repo != "@scratch" { fail Fault { message: "dedicated InstaBox workers accept trusted scratch jobs only" } }
-    } else {
-        if config.template == "instabox-only" { fail Fault { message: "use start --cloud instabox or configure Boat" } }
+    } else if cloud == "boat" {
+        if config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
         check_environment(environment_for(repo, config))?
         if config.tailscale is .Some(path) { check_tailnet(path)? }
     }
-    let forks = fork_all(repo, sha, providers, config, fixed)?
+    let forks = fork_all(repo, sha, providers, config, cloud)?
     // One process per worker connects them at the same time, each under the lock of its job.
     let program = self_path()?
     let children: Vec<std.sys.IoChild> = []
@@ -658,15 +701,17 @@ pub fn self_path() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
 
 priv struct Forks { jobs: Vec<Job>, batch_error: Option<str> }
 
-priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, fixed: bool) -> Forks needs { Machine } fails { Fault } {
+priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud: str) -> Forks needs { Machine } fails { Fault } {
     let guard = pool_lock()?
     defer std.sys.Fs.close_quiet(move guard)
     let jobs: Vec<Job> = []
     check_slots(providers.len(), "")?
+    let fixed = cloud == "instabox"
+    let (project, snapshot, source) = if cloud == "heaven" { heaven_plan(providers.len())? } else { ("", "", "") }
     let machines: Vec<str> = if fixed { ib_plan(config, providers)? } else { [] }
     let batch_error: Option<str> = .None
     for i in 0..providers.len() {
-        let limited: Result<(), Fault> = if fixed { .Ok(()) } else { try check_limits(providers.len() - i, config) }
+        let limited: Result<(), Fault> = if cloud != "boat" { .Ok(()) } else { try check_limits(providers.len() - i, config) }
         if limited is .Err(problem) {
             if jobs.is_empty() { fail Fault { message: problem.message.clone() } }
             batch_error = .Some(problem.message.clone())
@@ -679,7 +724,8 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, fixed
             sha: sha.clone(), created: now.clone(), phase: "forking", error: .None, sandbox: .None, checkout: .None,
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
-            linked: .None, active: now, tailscale: !fixed && config.tailscale.is_some(), instabox: fixed,
+            linked: .None, active: now, tailscale: cloud == "boat" && config.tailscale.is_some(), instabox: fixed,
+            heaven_project: project.clone(), heaven_source: source.clone(),
         }
         if fixed {
             job.sandbox = .Some(machines[i].clone())
@@ -690,7 +736,9 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, fixed
         }
         // Saved before the fork, so that a lost reply can be recovered by label.
         job.save()?
-        let forked: Result<(), Fault> = try fork_job(mut job, config)
+        let forked: Result<(), Fault> = if cloud == "heaven" {
+            try create_heaven(mut job, config, snapshot)
+        } else { try fork_job(mut job, config) }
         if forked is .Err(problem) {
             job.error = .Some(problem.message.clone())
             batch_error = .Some(problem.message.clone())
@@ -861,13 +909,13 @@ priv fn check_closable(job: Job, config: Config)
     require_idle(job)?
 }
 
-pub fn pause_instabox(name: str) -> Job needs { Machine } fails { Fault } {
+pub fn pause_worker(name: str) -> Job needs { Machine } fails { Fault } {
     let config = load_config()?
     open_job(name)?
     let guard = job_lock(name, true)?
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
-    if !job.instabox { fail Fault { message: "pause requires an InstaBox worker" } }
+    if !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause requires Heaven or InstaBox" } }
     usable(job, config, false)?
     if job.launched {
         require_idle(job)?
@@ -875,7 +923,7 @@ pub fn pause_instabox(name: str) -> Job needs { Machine } fails { Fault } {
         require_idle(job)?
     }
     disconnect(mut job)?
-    ib_pause(job, config)?
+    if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
     job.phase = "paused"
     job.save()?
     job
@@ -928,7 +976,12 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
         }
         // An ephemeral node also disappears by itself, only later.
         if job.tailscale { worker(need(job.sandbox, "sandbox")?, "tailscale_logout", "{}", 60) ?? .Null }
-        boat(["delete", "--yes", need(job.sandbox, "sandbox")?], 300)?
+        if !job.heaven_project.is_empty() {
+            let deleted = heaven(job.heaven_project, ["delete", heaven_id(job)?])?
+            if !true_at(deleted, "deleted") && text_at(deleted, "state") != .Some("deleted") {
+                fail Fault { message: "Heaven deletion unconfirmed" }
+            }
+        } else { boat(["delete", "--yes", need(job.sandbox, "sandbox")?], 300)? }
     }
     job.phase = "closed"
     job.error = .None

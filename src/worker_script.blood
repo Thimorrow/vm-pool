@@ -75,9 +75,11 @@ def enable_antigravity():
         (profile / token.name).symlink_to(token)
 
 
-def checkout(job, name, origin, sha, provider=None):
+def checkout(job, name, origin, sha, provider=None, heaven=False):
     """Idempotently create the pinned checkout. Nothing has used it before this succeeds."""
-    path = Path.home() / "boat-pool" / job / name
+    path = Path.home() / "projects" / name if heaven else Path.home() / "boat-pool" / job / name
+    if heaven:
+        (job_state(job) / "checkout").write_text(str(path))
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     git(path, "init", "-q")
     if origin is None:
@@ -151,6 +153,8 @@ def busy_processes(job):
         server = (job_state(job) / "t3.pid").read_text().strip()
     except OSError:
         server = ""
+    marker = job_state(job) / "checkout"
+    prefix = marker.read_text() if marker.is_file() else f"/boat-pool/{job}"
     names = set()
     for process in Path("/proc").glob("[0-9]*"):
         try:
@@ -158,7 +162,7 @@ def busy_processes(job):
                 continue
             name = (process / "comm").read_text().strip()
             # Not an exact path: Boat can move a live process to a retired mount.
-            if (f"/boat-pool/{job}/" in os.readlink(process / "cwd") + "/"
+            if (prefix + "/" in os.readlink(process / "cwd") + "/"
                     and name not in ("t3", "t3-resource-mon", "agy", "codex", "claude")
                     and not holds_sleep_lock(process)):
                 names.add(name)

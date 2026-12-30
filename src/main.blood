@@ -4,14 +4,17 @@ namespace vm_pool
 priv const USAGE: str = """
 usage: vm-pool COMMAND
 
-Manage isolated T3 Code workers on Boat and InstaBox. Results are JSON.
+Manage isolated T3 Code workers on Boat, Heaven and InstaBox. Results are JSON.
 
   init --template BOX --environment NAME [--access LEVEL] [--tailscale FILE] [--force]
                                  write the private user configuration
-  init --cloud instabox         configure a standalone InstaBox pool
+  init --cloud heaven            configure a standalone Heaven pool
+  start --cloud heaven [--no-login] OWNER/REPO SHA PROVIDER...
+  init --cloud instabox          configure a standalone InstaBox pool
   instabox-workers               list dedicated machines and reservations
+  start --cloud heaven [--no-login] @scratch - PROVIDER...
   start --cloud instabox @scratch - PROVIDER...
-  pause JOB                      suspend a dedicated InstaBox worker
+  pause JOB                      pause a Heaven or InstaBox worker
   start OWNER/REPO SHA PROVIDER...
   start @scratch - PROVIDER...   start one isolated worker per provider
                                  (codex, claudeAgent, antigravity)
@@ -44,6 +47,9 @@ priv struct Usage { message: str }
 
 priv fn init(args: Vec<str>) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault, Usage } {
+    if args.len() == 3 && args[1] == "--cloud" && args[2] == "heaven" {
+        return std.json.encode(init_config("heaven-only", "heaven-only", "approval-required", .None, false)?)
+    }
     if args.len() == 3 && args[1] == "--cloud" && args[2] == "instabox" {
         return std.json.encode(init_config("instabox-only", "instabox-only", "approval-required", .None, false)?)
     }
@@ -88,12 +94,14 @@ priv fn dispatch(args: Vec<str>) -> Report needs { Machine } fails { Fault, Usag
         return Report { json: std.json.encode(instabox_workers(load_config()?)?) }
     }
     if verb == "start" && args.len() >= 6 && args[1] == "--cloud" {
-        if args[2] != "instabox" && args[2] != "boat" { fail Usage { message: "unknown cloud" } }
-        let started = start(args[3], args[4], args.slice(5, args.len()), args[2] == "instabox")?
+        if args[2] != "heaven" && args[2] != "instabox" && args[2] != "boat" { fail Usage { message: "unknown cloud" } }
+        let i: u64 = if args[2] == "heaven" && args[3] == "--no-login" { 4 } else { 3 }
+        if args.len() < i + 3 { fail Usage { message: "expected repository, commit and provider" } }
+        let started = start(args[i], args[i+1], args.slice(i+2, args.len()), args[2])?
         return Report { json: std.json.encode(started), ok: started.ok }
     }
     if verb == "start" && args.len() >= 4 {
-        let started = start(args[1], args[2], args.slice(3, args.len()), false)?
+        let started = start(args[1], args[2], args.slice(3, args.len()), "boat")?
         return Report { json: std.json.encode(started), ok: started.ok }
     }
     if verb == "status" && args.len() == 1 {
@@ -110,7 +118,7 @@ priv fn dispatch(args: Vec<str>) -> Report needs { Machine } fails { Fault, Usag
         if verb == "service" && (args[1] == "install" || args[1] == "remove") {
             return Report { json: std.json.encode(service(args[1] == "install")?) }
         }
-        if verb == "pause" { return Report { json: std.json.encode(pause_instabox(args[1])?) } }
+        if verb == "pause" { return Report { json: std.json.encode(pause_worker(args[1])?) } }
         if verb == "touch" { return Report { json: std.json.encode(touch(args[1])?) } }
         if verb == "reconnect" { return Report { json: std.json.encode(reconnect(args[1])?) } }
         if verb == "collect" { return Report { json: std.json.encode(collect(args[1])?) } }

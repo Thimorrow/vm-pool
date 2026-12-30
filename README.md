@@ -1,6 +1,6 @@
 # vm-pool
 
-Run Codex, Claude or Antigravity in parallel through T3 Code. Use disposable Boat forks for GitHub commits or [dedicated InstaBox machines](docs/instabox.md) for trusted scratch work. Each job returns a verified Git patch.
+Run Codex, Claude or Antigravity in parallel through T3 Code. Use disposable Boat forks or [temporary Heaven workers](docs/heaven.md) for GitHub commits and [dedicated InstaBox machines](docs/instabox.md) for trusted scratch work. Each job returns a verified Git patch.
 
 I use it to try two fixes for the same bug without either agent touching my working tree.
 
@@ -26,6 +26,16 @@ vm-pool --help
 ```
 
 The build produces a checksummed archive with a `boat-pool` compatibility symlink. Existing config, job paths and service labels retain the old name so upgrades can reconnect to existing jobs. Reinstall the background service if you move the executable. Older GitHub releases predate InstaBox support.
+
+## First run on Heaven
+
+[Prepare a clean snapshot](docs/heaven.md) and configure the project, snapshot and source ID. If this is your first pool, run `vm-pool init --cloud heaven`. Then try an empty checkout.
+
+```sh
+vm-pool start --cloud heaven --no-login @scratch - codex
+```
+
+Use `pause JOB` to suspend the worker. After collecting and reviewing the patch, `close JOB` deletes the temporary machine. The CLI does not copy provider logins.
 
 ## First run on InstaBox
 
@@ -123,6 +133,6 @@ From a source checkout with [Blood 0.0.23](https://github.com/anomalyco/blood/re
 VM_POOL_BIN="$PWD/dist/vm-pool" python3 -m unittest discover -s tests
 ```
 
-The tests use temporary Git repositories and local stand-ins for Boat, InstaBox, T3 and Tailscale. An end-to-end macOS run on 2026-12-25 covered startup over Tailscale, a Codex task, automatic pause, resume, collection and close. Linux builds have passed the offline suite only.
+The tests use temporary Git repositories and local stand-ins for Boat, Heaven, InstaBox, T3 and Tailscale. An end-to-end macOS run on 2026-12-25 covered startup over Tailscale, a Codex task, automatic pause, resume, collection and close. Linux builds have passed the offline suite only.
 
-[MIT](LICENSE). Independent project. No affiliation with Boat, InstaBox, T3 Code or Tailscale.
+[MIT](LICENSE). Independent project. No affiliation with Boat, Heaven, InstaBox, T3 Code or Tailscale.

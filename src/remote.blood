@@ -1,4 +1,4 @@
-/// Calls to the local `boat` and `t3` commands, and to the worker through `boat exec`.
+/// Local provider CLIs and remote worker execution.
 namespace vm_pool
 
 /// Runs a program with an exact argument list. `input` is written to its stdin.
@@ -79,6 +79,7 @@ pub fn quote(text: str) -> str {
 /// Failures never contain stdout, because it can hold a credential.
 pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
     needs { std.sys.Process } fails { Fault } {
+    if sandbox.starts_with("sb_") { return heaven_remote(sandbox, command, seconds)? }
     let args: Vec<str> = if sandbox.starts_with("m_") {
         ["instabox", "exec", "--json", sandbox.clone(), "--timeout", "$seconds", "--", command.clone()]
     } else {

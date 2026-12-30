@@ -1,0 +1,83 @@
+/// Heaven uses its own CLI for the control plane and SSH for worker data.
+namespace vm_pool
+
+pub fn heaven(project: str, args: Vec<str>) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    if !is_name(project, "_-") { fail Fault { message: "invalid Heaven project" } }
+    let full: Vec<str> = ["hvn", "sandbox", args[0].clone(), "--json", "--project", project.clone()]
+    for arg in args[1..args.len()] { full.push(arg.clone()) }
+    let result = run(full, 200, .None)?
+    if !succeeded(result) { fail Fault { message: "hvn sandbox ${args[0]} failed" } }
+    parse(result.stdout, "Heaven")?
+}
+
+pub fn heaven_credit(project: str, count: u64) needs { std.sys.Process } fails { Fault } {
+    let wallet = heaven(project, ["wallet"])?
+    if (count_at(wallet, "available_micros") ?? 0) < count * 65000 {
+        fail Fault { message: "insufficient Heaven credit" }
+    }
+}
+
+pub fn heaven_plan(count: u64) -> (str, str, str) needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let project = need(std.sys.Env.var("HEAVEN_PROJECT_ID"), "HEAVEN_PROJECT_ID")?
+    let snapshot = need(std.sys.Env.var("VM_POOL_HEAVEN_SNAPSHOT"), "VM_POOL_HEAVEN_SNAPSHOT")?
+    let source = need(std.sys.Env.var("VM_POOL_HEAVEN_SOURCE"), "VM_POOL_HEAVEN_SOURCE")?
+    if !is_name(snapshot, "_-.") || !source.starts_with("sb_") || !is_name(source, "_") {
+        fail Fault { message: "invalid Heaven snapshot or source" }
+    }
+    heaven_credit(project, count)?
+    let result = heaven(project, ["snapshots"])?
+    let .Some(list) = result.get_view("snapshots") else { fail Fault { message: "missing snapshot list" } }
+    for i in 0..list.len() {
+        let row = list.at(i) ?? .Null
+        if text_at(row, "snapshot") == .Some(snapshot.clone()) && text_at(row, "sandbox") == .Some(source.clone())
+            && text_at(row, "state") == .Some("ready") && text_at(row, "size") == .Some("medium") {
+            return (project, snapshot, source)
+        }
+    }
+    fail Fault { message: "expected a ready medium snapshot from the configured source" }
+}
+
+pub fn heaven_id(job: Job) -> str fails { Fault } {
+    let id = need(job.sandbox, "Heaven sandbox")?
+    if !id.starts_with("sb_") || !is_name(id, "_") || job.heaven_source == id || job.heaven_source.is_empty() {
+        fail Fault { message: "invalid Heaven worker ID" }
+    }
+    id
+}
+
+pub fn heaven_state(job: Job, config: Config) -> str needs { std.sys.Process } fails { Fault } {
+    let id = heaven_id(job)?
+    let box = heaven(job.heaven_project, ["status", id.clone()])?
+    let .Some(labels) = box.get_view("labels") else { fail Fault { message: "missing Heaven labels" } }
+    if job.pool != config.pool || text_at(box, "sandbox") != .Some(id.clone())
+        || text_at(box, "name") != .Some("t3-${job.job}") || text_at(labels, "pool") != .Some(config.pool.clone())
+        || text_at(labels, "job") != .Some(job.job.clone()) {
+        fail Fault { message: "Heaven ownership check failed for $id" }
+    }
+    let state = need(text_at(box, "state"), "Heaven state")?
+    if state == "paused" { "archived" } else if state == "running" { "idle" }
+    else if state == "pausing" { "archiving" } else if state == "failed" { "error" } else { state }
+}
+
+pub fn heaven_pause(job: Job, config: Config) needs { std.sys.Process } fails { Fault } {
+    if heaven_state(job, config)? != "idle" { fail Fault { message: "Heaven worker is not running" } }
+    heaven(job.heaven_project, ["pause", heaven_id(job)?])?
+    if heaven_state(job, config)? != "archived" { fail Fault { message: "Heaven pause not confirmed" } }
+}
+
+pub fn heaven_ssh() -> Vec<str> {
+    ["/bin/sh", "-c", r##"exec ssh -F "$HOME/.config/heaven/ssh/config" -oBatchMode=yes -oForwardAgent=no -oConnectTimeout=20 "$@""##, "vm-pool"]
+}
+
+pub fn heaven_remote(id: str, command: str, seconds: u64) -> Result<str, str>
+    needs { std.sys.Process } fails { Fault } {
+    if !is_name(id, "_") { fail Fault { message: "invalid Heaven target" } }
+    let args = heaven_ssh()
+    args.push("$id.hvn")
+    args.push("runuser -u user -- timeout $seconds bash -se")
+    let input = r##"cd "$HOME"
+export PATH="$HOME/.local/bin:$PATH"
+"##
+    let output = run(args, seconds + 45, .Some("$input$command\n"))?
+    if succeeded(output) { .Ok(output.stdout) } else { .Err(output.stdout) }
+}

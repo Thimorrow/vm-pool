@@ -44,6 +44,8 @@ pub struct Job {
     /// T3 may have run on the worker, so it can hold agent work.
     pub launched: bool = false
     pub instabox: bool = false
+    pub heaven_project: str = ""
+    pub heaven_source: str = ""
     pub port: Option<u64>
     pub tunnel_pid: Option<u64>
     /// A link to our own address was requested, so an entry with it is ours.

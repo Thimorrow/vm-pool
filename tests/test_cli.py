@@ -110,6 +110,39 @@ class CliTest(unittest.TestCase):
     def scratch(self):
         return self.cli("start", "@scratch", "-", "codex")["jobs"][0]
 
+    def heaven(self):
+        self.env.update(HEAVEN_PROJECT_ID="test-project", VM_POOL_HEAVEN_SOURCE="sb_source",
+                        VM_POOL_HEAVEN_SNAPSHOT="clean")
+        return ("start", "--cloud", "heaven", "--no-login", "@scratch", "-", "codex")
+
+    def test_heaven_lifecycle(self):
+        (self.home / ".config/boat-pool/config.json").unlink()
+        self.cli("init", "--cloud", "heaven")
+        (self.root / "lose-reply").touch()
+        job = self.cli(*self.heaven())["jobs"][0]
+        self.assertEqual(len(self.calls("create")), 1)
+        self.assertFalse(self.calls("fork"))
+        self.assertTrue(job["checkout"].endswith("/projects/@scratch"))
+        Path(job["checkout"], "file").write_text("hello")
+        name = job["job"]
+        self.cli("pause", name)
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        self.assertIn("hello", Path(self.cli("collect", name)["patch"]).read_text())
+        tags = dict(pool=job["pool"], job=name)
+        self.edit(self.box(job), labels=dict(tags, job="foreign"))
+        self.cli("close", name, code=1)
+        self.assertFalse(self.calls("delete"))
+        self.edit(self.box(job), labels=tags)
+        self.assertEqual(self.cli("close", name)["result"], "deleted")
+
+    def test_heaven_limits(self):
+        args = self.heaven()
+        self.env["VM_POOL_HEAVEN_SOURCE"] = "sb_other"
+        self.assertIn("snapshot", self.cli(*args, code=1))
+        (self.root / "empty").touch()
+        self.assertIn("credit", self.cli(*self.heaven(), code=1))
+        self.assertFalse(self.calls("create"))
+
     def fixed_machine(self):
         pool = json.loads((self.home / ".config/boat-pool/config.json").read_text())["pool"]
         folder = self.root / "m_fixed"

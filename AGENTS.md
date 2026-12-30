@@ -8,7 +8,9 @@ If you're editing vm-pool itself, use the [offline tests](README.md#tests). If y
 
 Boat remains the default. Keep the provider, cloud and access level the user selected. Never fall back to another cloud. For trusted scratch work on InstaBox follow [the setup guide](docs/instabox.md). Check `vm-pool status` and `vm-pool instabox-workers`, then use `vm-pool start --cloud instabox @scratch - PROVIDER`. A suspended machine with an active job is reserved. Use only the returned job ID for job commands.
 
-Match the T3 environment, access, checkout and model as described below. Keep provider logins on the worker. Use `pause JOB` to retain a job and `reconnect JOB` to continue it. After patch review, `close JOB` releases the machine and keeps its files. Never put untrusted code on signed-in workers. The remaining setup and deletion instructions apply to Boat.
+Match the T3 environment, access, checkout and model as described below. Keep provider logins on the worker. Use `pause JOB` to retain a job and `reconnect JOB` to continue it. After patch review, `close JOB` releases the machine and keeps its files. Never put untrusted code on signed-in workers. For Heaven, follow [the snapshot guide](docs/heaven.md). Check the configured project, snapshot, source and wallet before starting. Use `vm-pool start --cloud heaven --no-login @scratch - PROVIDER` or a public GitHub repository and full SHA. Verify the T3 checkout and provider availability before delegating. Do not transfer sign-ins or local code. A paused job can be reconnected. After collecting and reviewing the patch, close only your own temporary sandbox and verify deletion.
+
+The remaining setup and deletion instructions apply to Boat.
 
 ## Check what's already there
 
