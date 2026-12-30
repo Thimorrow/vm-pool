@@ -1,7 +1,7 @@
 /// Manages isolated T3 Code workers on Boat, Heaven and InstaBox.
 Package {
     name: "vm-pool"
-    version: "0.4.0"
+    version: "0.5.0"
     src: "src"
     entry: "vm_pool.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]

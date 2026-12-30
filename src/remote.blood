@@ -99,12 +99,12 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
     if succeeded(output) && count_at(value, "exitCode") == .Some(0) { .Ok(stdout) } else { .Err(stdout) }
 }
 
-/// Runs one command of the worker script. `params` is a JSON object.
+/// Runs one command of the native worker. `params` is a JSON object.
 pub fn worker(sandbox: str, verb: str, params: str, seconds: u64) -> std.json.Value
     needs { std.sys.Process } fails { Fault } {
-    let script = quote(WORKER_SCRIPT)
+    let script = r##"umask 077; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_DIFF_OPTS GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; export GIT_TERMINAL_PROMPT=0 PATH="$HOME/.local/bin:$PATH"; exec "$HOME/.local/bin/vm-pool-worker" worker"##
     let data = quote(params)
-    match remote(sandbox, "python3 -I -c $script $verb $data", seconds)? {
+    match remote(sandbox, "$script $verb $data", seconds)? {
         .Ok(stdout) => {
             let value = parse(stdout, "worker $verb")?
             if !value.is_object() || value.get_view("error").is_some() {

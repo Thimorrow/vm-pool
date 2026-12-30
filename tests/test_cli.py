@@ -29,7 +29,7 @@ class CliTest(unittest.TestCase):
         self.root.mkdir()
         self.home.mkdir()
         self.env = {"PATH": f"{HERE / 'bin'}:{Path(sys.executable).parent}:{os.environ['PATH']}", "HOME": str(self.home),
-                    "FAKE_ROOT": str(self.root), "GIT_CONFIG_NOSYSTEM": "1"}
+                    "FAKE_WORKER": str(BINARY), "FAKE_ROOT": str(self.root), "GIT_CONFIG_NOSYSTEM": "1"}
         self.addCleanup(self.stop_processes)
         # A due template check would otherwise be part of every sweep.
         self.template(days=1)

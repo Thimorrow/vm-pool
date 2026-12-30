@@ -6,7 +6,7 @@ Each job gets a new medium sandbox cloned from a private snapshot. The controlle
 
 Install `hvn`, OpenSSH and T3 Code on the controller. Authenticate with Heaven, select the project and run `hvn sandbox ssh --setup`. Check that the generated config is at `~/.config/heaven/ssh/config`. Set `HEAVEN_PROJECT_ID` in your shell.
 
-Prepare a clean medium Linux sandbox in that project. The setup machine consumes credit. It needs Bash, Python 3.11+, Git, `runuser`, `timeout` and an unprivileged user named `user` with home `/home/user`. Install T3 at `/home/user/.local/bin/t3` and install the provider CLIs you plan to use. Check their versions. Leave projects, T3 state, cloud credentials and provider sign-ins out of the image. Never snapshot an authenticated worker.
+Prepare a clean medium Linux sandbox in that project. The setup machine consumes credit. It needs Bash, [the native worker](worker.md) and sqlite3, Git, `runuser`, `timeout` and an unprivileged user named `user` with home `/home/user`. Install T3 at `/home/user/.local/bin/t3` and install the provider CLIs you plan to use. Check their versions. Leave projects, T3 state, cloud credentials and provider sign-ins out of the image. Never snapshot an authenticated worker.
 
 Stop the setup machine and save its disk. Replace the source ID with your own.
 

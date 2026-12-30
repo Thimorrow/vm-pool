@@ -294,7 +294,7 @@ priv fn free_port(port: u64) -> Option<u64> needs { std.sys.Net } {
     .Some(bound.to_u64())
 }
 
-priv fn accepts(port: u64) -> bool needs { std.sys.Net } {
+pub fn accepts(port: u64) -> bool needs { std.sys.Net } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) catch { std.sys.IoError { .. } => return false }
     std.sys.Net.close_quiet(move fd)
     true

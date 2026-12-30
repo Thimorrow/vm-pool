@@ -11,7 +11,8 @@ blood -V | grep -F 'blood 0.0.23 ' >/dev/null || { echo 'Expected Blood 0.0.23' 
 mkdir -p dist
 blood build --release -o dist/vm-pool
 ln -sf vm-pool dist/boat-pool
+ln -sf vm-pool dist/vm-pool-worker
 dist/vm-pool --help
 archive="vm-pool-$target.tar.gz"
-tar -czf "dist/$archive" -C dist vm-pool boat-pool -C .. LICENSE README.md AGENTS.md docs
+tar -czf "dist/$archive" -C dist vm-pool vm-pool-worker boat-pool -C .. LICENSE README.md AGENTS.md docs
 (cd dist && shasum -a 256 "$archive" > "$archive.sha256")

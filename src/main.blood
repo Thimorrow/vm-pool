@@ -130,6 +130,17 @@ priv fn dispatch(args: Vec<str>) -> Report needs { Machine } fails { Fault, Usag
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() == 3 && args[0] == "worker" {
+            let result: Result<str, Fault> = try worker_action(args[1],args[2])
+            match result {
+                .Ok(value) => { std.sys.Stdio.write_out("$value\n")?; return 0 },
+                .Err(err) => {
+                    let msg = std.json.encode(err.message)
+                    std.sys.Stdio.write_out("{\"error\":$msg}\n")?
+                    return 1
+                },
+            }
+        }
         if args.len() > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
             std.sys.Stdio.write_out("$USAGE\n")?
             return 0

@@ -6,6 +6,8 @@ from pathlib import Path
 args = sys.argv[1:]
 assert args[0] == "-q" and "SECRET" not in " ".join(args)
 url = args[-1]
+if url.startswith("http://127.0.0.1:"):
+    os.execv("/usr/bin/curl", ["curl", *args])
 if url.startswith("http://boat-job-"): print("200 100.64.0.9", end=""); raise SystemExit
 config = sys.stdin.read()
 with Path(os.environ["FAKE_ROOT"], "calls").open("a") as f: f.write(json.dumps(["curl", url]) + "\n")

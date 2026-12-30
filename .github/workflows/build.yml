@@ -31,6 +31,7 @@ jobs:
           mkdir compiler
           tar xzf blood.tar.gz -C compiler
           echo "$RUNNER_TEMP/compiler" >> "$GITHUB_PATH"
+      - run: sudo apt-get update -qq && sudo apt-get install -y sqlite3 jq
       - run: ./scripts/build.sh
       - run: VM_POOL_BIN="$PWD/dist/vm-pool" python3 -m unittest discover -v -s tests
       - uses: actions/upload-artifact@v4

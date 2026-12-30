@@ -26,7 +26,7 @@ instabox create --name "$BOX" --template agent-browser \
 instabox ssh "$BOX"
 ```
 
-In that SSH session, install a compatible T3 CLI as in the [template guide](setup.md). Verify `~/.local/bin/t3 --version`, Python 3.11+, Bash and Git. Use a fresh home without projects or T3 state. Install your selected provider's official CLI and complete its own sign-in on this machine.
+In that SSH session, install a compatible T3 CLI as in the [template guide](setup.md). Verify `~/.local/bin/t3 --version`, [the native worker](worker.md) and sqlite3, Bash and Git. Use a fresh home without projects or T3 state. Install your selected provider's official CLI and complete its own sign-in on this machine.
 
 | Provider tag | Sign in on the machine | Verify |
 | --- | --- | --- |

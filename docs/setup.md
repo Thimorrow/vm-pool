@@ -16,7 +16,7 @@ Check that your T3 CLI supports pairing from stdin with `--from -`. Use compatib
 
 ## 2. Prepare the snapshot
 
-Pick unused names for the two environments. If you already have a suitable stopped template, keep it and create only the worker environment. A template created with [`--no-env`](https://docs.boat.dev/cli-reference) cannot pass agent logins to its forks through a Boat environment.
+Install [the native worker](worker.md) in the template before stopping it. Pick unused names for the two environments. If you already have a suitable stopped template, keep it and create only the worker environment. A template created with [`--no-env`](https://docs.boat.dev/cli-reference) cannot pass agent logins to its forks through a Boat environment.
 
 ```sh
 boat env new pool-base --safe-for-third-parties true
@@ -29,12 +29,12 @@ Set `TEMPLATE` to the sandbox ID printed by Boat. The following commands run ins
 ```sh
 export TEMPLATE=bx_REPLACE_ME
 boat exec "$TEMPLATE" 'curl -fsSL https://t3.codes/install.sh -o /tmp/install-t3.sh && sh /tmp/install-t3.sh'
-boat exec "$TEMPLATE" '~/.local/bin/t3 --version && git --version && python3 --version && command -v bash'
+boat exec "$TEMPLATE" '~/.local/bin/t3 --version && git --version && ~/.local/bin/vm-pool-worker --help && sqlite3 --version && command -v bash'
 boat stop "$TEMPLATE"
 boat info "$TEMPLATE"
 ```
 
-Use Python 3.11 or newer on the worker. Wait for a verified snapshot before starting a worker. If the snapshot expires, rebuild it and update the template ID using [your current settings](../README.md#configuration). Never publish the snapshot.
+Wait for a verified snapshot before starting a worker. If the snapshot expires, rebuild it and update the template ID using [your current settings](../README.md#configuration). Never publish the snapshot.
 
 ## 3. Choose worker permissions
 

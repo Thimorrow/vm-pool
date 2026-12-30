@@ -29,7 +29,7 @@ TS_TAILNET_ID=...
 With Tailscale connected on your machine, this prints the tailnet ID:
 
 ```sh
-tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["CurrentTailnet"]["StableID"])'
+tailscale status --json | jq -r .CurrentTailnet.StableID
 ```
 
 ## 3. Turn it on

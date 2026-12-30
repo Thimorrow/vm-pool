@@ -1,0 +1,290 @@
+/// Native worker protocol. The same binary runs on the controller and in the VM.
+namespace vm_pool
+
+@derive(std.Json)
+priv struct Made { checkout: str, base: str, state: str }
+@derive(std.Json)
+priv struct Exported { sha256: str, size: u64 }
+@derive(std.Json)
+priv struct Running { active: u64, recent: bool, processes: Vec<str> }
+@derive(std.Json)
+priv struct Endpoint { tailnet: str, name: str, ip: str }
+
+priv fn invoke(args: Vec<str>) -> str needs { std.sys.Process } fails { Fault } {
+    let output = run(args, 550, .None)?
+    if !succeeded(output) { fail Fault { message: "worker command failed: ${args[0]}" } }
+    output.stdout.trim().clone()
+}
+
+priv fn param(p: std.json.Value, key: str) -> str fails { Fault } {
+    need(text_at(p,key),key)?
+}
+
+priv fn checkout(p: std.json.Value, home: str, job: str, state: str) -> str needs { Machine } fails { Fault } {
+    let name = param(p,"name")?
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." || !is_name("x$part","@._-") {
+            fail Fault { message: "invalid checkout path" }
+        }
+    }
+    let path = if true_at(p,"heaven") { "$home/projects/$name" } else { "$home/boat-pool/$job/$name" }
+    let origin = text_at(p,"origin") ?? ""
+    let sha = text_at(p,"sha") ?? ""
+    if !origin.is_empty() && (sha.len()!=40 || !std.enc.is_lower_hex(sha)) { fail Fault { message: "invalid commit" } }
+    let script = r##"set -eu
+mkdir -p "$1"; cd "$1"; git init -q
+if [ -z "$2" ]; then
+    if git rev-parse --verify -q HEAD >/dev/null; then exit 1; fi
+    git hash-object -w -t tree --stdin </dev/null
+else
+    git remote get-url origin >/dev/null 2>&1 || git remote add origin "$2"
+    test "$(git config --get remote.origin.url)" = "$2"
+    git cat-file -e "$3^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$3"
+    git checkout -q --detach "$3"
+    test "$(git rev-parse HEAD)" = "$3"
+    echo "$3"
+fi
+changes=$(git status --porcelain --untracked-files=all)
+test -z "$changes"
+"##
+    let base = invoke(["bash","-c",script,"checkout",path.clone(),origin,sha])?
+    write_private("$state/checkout",path)?
+    if text_at(p,"provider") == .Some("antigravity") {
+        let hash = std.enc.hex_32(std.crypto.sha256("antigravity"))
+        let dir = "$home/.t3/userdata"
+        let profile = "$dir/providers/antigravity/$hash/antigravity-acp"
+        let token = "$home/.gemini/antigravity-cli/antigravity-oauth-token"
+        private_dir(dir)?
+        let settings = "$dir/settings.json"
+        let item = r##"{"driver":"antigravity","displayName":"Antigravity","enabled":true}"##
+        if exists(settings)? {
+            let merged = invoke(["jq",".providerInstances.antigravity //= $item",settings.clone()])?
+            write_private(settings,merged)?
+        } else { write_private(settings,"{\"providerInstances\":{\"antigravity\":$item}}")? }
+        if exists(token)? && !exists("$profile/antigravity-oauth-token")? {
+            let _ = invoke(["mkdir","-p",profile.clone()])?
+            let _ = invoke(["ln","-s",token,"$profile/antigravity-oauth-token"])?
+        }
+    }
+    std.json.encode(Made { checkout:path,base,state:state.clone() })
+}
+
+priv fn export_tree(p: std.json.Value, state: str) -> str needs { Machine } fails { Fault } {
+    let path = param(p,"path")?
+    let base = param(p,"base")?
+    if base.len()!=40 || !std.enc.is_lower_hex(base) { fail Fault { message: "invalid base" } }
+    // Read the real index first, then stage all changes in an independent index.
+    let script = r##"set -euo pipefail
+cd "$1"
+test "$(cd "$(git rev-parse --show-toplevel)" && pwd -P)" = "$(pwd -P)"
+test -z "$(git ls-files -u)"
+tmp=$(mktemp -d "$2/patch.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+git ls-files -z > "$tmp/tracked"
+export GIT_INDEX_FILE="$tmp/index"
+git read-tree "$3"
+git add -A -- .
+while IFS= read -r -d '' f; do
+    if [[ -f "$f" || -L "$f" ]]; then
+        parent=${f%/*}
+        while [[ "$parent" != "$f" && "$parent" != "${parent%/*}" ]]; do
+            if [[ -L "$parent" ]]; then continue 2; fi
+            parent=${parent%/*}
+        done
+        if [[ "$parent" != "$f" && -L "$parent" ]]; then continue; fi
+        printf '%s\0' "$f"
+    fi
+done < "$tmp/tracked" | git update-index --add -z --stdin
+git ls-files -s -z > "$tmp/staged"
+while IFS= read -r -d '' entry; do
+    if [[ "$entry" == "160000 "* ]]; then
+        name=${entry#*$'\t'}
+        if [[ -e "$name/.git" || -L "$name/.git" ]]; then exit 42; fi
+    fi
+done < "$tmp/staged"
+git -c core.quotePath=true -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.orderFile=/dev/null \
+    -c diff.interHunkContext=0 -c diff.suppressBlankEmpty=false -c diff.indentHeuristic=true \
+    diff --cached --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color --no-relative \
+    --unified=3 --diff-algorithm=myers --src-prefix=a/ --dst-prefix=b/ --ignore-submodules=none "$3" -- > "$tmp/result"
+mv "$tmp/result" "$2/patch"
+"##
+    let output = run(["bash","-c",script,"patch",path,state.clone(),base],550,.None)?
+    if output.status == .Code(42) { fail Fault { message: "nested repository cannot be collected" } }
+    if !succeeded(output) { fail Fault { message: "Git export failed" } }
+    let data = std.sys.Fs.read("$state/patch") catch { _ => fail Fault { message: "cannot read patch" } }
+    std.json.encode(Exported {sha256:std.enc.hex_32(std.crypto.sha256(data)), size:data.len()})
+}
+
+priv fn inspect_activity(home: str, state: str) -> str needs { Machine } fails { Fault } {
+    let db = "$home/.t3/userdata/statev2.sqlite"
+    let query = "SELECT (SELECT count(*) FROM workflow_runs WHERE ended_at IS NULL)"
+    for name in ["runs","provider_turns","run_attempts"] {
+        query.push(" + (SELECT count(*) FROM orchestration_v2_projection_$name WHERE status IS NULL OR status NOT IN ('completed','failed','cancelled','canceled','interrupted','superseded'))")
+    }
+    query.push(", coalesce(julianday(max(completed_at)) > julianday('now','-5 minutes'),0) FROM orchestration_v2_projection_runs;")
+    let row = invoke(["sqlite3","-readonly","-batch","-cmd",".timeout 10000",db,query])?
+    let fields = row.split("|")
+    if fields.len()!=2 { fail Fault { message: "incomplete T3 activity" } }
+    let count = parse(fields[0],"activity")?.as_u64() ?? 1
+    let recent = fields[1] == "1"
+    let script = r##"set -eu
+test -d /proc/self || exit 0
+test -s "$1/checkout" || exit 0
+path=$(cat "$1/checkout")
+server=$(cat "$1/t3.pid" 2>/dev/null || :)
+for proc in /proc/[0-9]*; do
+    [[ -O "$proc" && "${proc##*/}" != "$server" ]] || continue
+    cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
+    [[ "$cwd/" == *"$path/"* ]] || continue
+    name=$(cat "$proc/comm" 2>/dev/null) || continue
+    case "$name" in
+      t3|t3-resource-mon|agy|codex|claude) continue;;
+      sleep|sh|systemd-inhibit)
+        parent=$proc
+        for i in 1 2 3; do
+            if grep -aq -- '--who=T3 Code' "$parent/cmdline" 2>/dev/null && grep -qx systemd-inhibit "$parent/comm"; then continue 2; fi
+            parent=/proc/$(awk '/^PPid:/{print $2}' "$parent/status" 2>/dev/null) || break
+        done;;
+    esac
+    echo "$name"
+done | sort -u
+"##
+    let names = invoke(["bash","-c",script,"activity",state.clone()])?
+    let processes: Vec<str> = []
+    for line in names.lines() { if !line.is_empty() { processes.push(line.clone()) } }
+    std.json.encode(Running {active:count,recent,processes})
+}
+
+priv fn server_owner(state: str, path: str) -> str needs { Machine } fails { Fault } {
+    let pid = (std.sys.Fs.read_text("$state/t3.pid") ?? "").trim().clone()
+    if pid.is_empty() { return "" }
+    let script = r##"case "$1" in ''|*[!0-9]*|0|1) exit 1;; esac
+if test -d /proc/self; then
+    actual=$(readlink "/proc/$1/cwd") || exit 1
+else
+    actual=$(/usr/sbin/lsof -a -p "$1" -d cwd -Fn | sed -n 's/^n//p')
+fi
+expected=$(cd "$2" && pwd -P) || exit 1
+test "$actual" = "$expected"
+"##
+    if succeeded(run(["bash","-c",script,"owner",pid.clone(),path.clone()],8,.None)?) { pid } else { "" }
+}
+
+priv fn check_server(p: std.json.Value, state: str) -> str needs { Machine } fails { Fault } {
+    let port = count_at(p,"port") ?? 0
+    if port == 0 || port > 65535 { fail Fault { message:"invalid port" } }
+    let listening = accepts(port)
+    let ours = !server_owner(state,param(p,"path")?)?.is_empty()
+    if listening && text_at(p,"environment") is .Some(expected) {
+        let response = run(["curl","-q","--noproxy","*","-fsS","--max-time","3","http://127.0.0.1:$port/.well-known/t3/environment"],5,.None)?
+        ours = succeeded(response) && text_at(parse(response.stdout,"T3 identity")?,"environmentId") == .Some(expected.clone())
+    }
+    let value = if ours { if listening { "running" } else { "starting" } } else if listening { "foreign" } else { "stopped" }
+    "{\"server\":\"$value\"}"
+}
+
+priv fn tailscale_action(verb: str, p: std.json.Value, home: str) -> str needs { Machine } fails { Fault } {
+    let dir = "$home/.local/boat-ts"
+    let ts = "$dir/tailscale"
+    let socket = "--socket=$dir/tailscaled.sock"
+    if verb == "tailscale_install" {
+        let script = r##"set -eu
+mkdir -p "$1"; cd "$1"
+if ! shasum -a 256 -c binaries.sha256 >/dev/null 2>&1; then
+    test "$(uname -m)" = x86_64
+    name=tailscale_1.106.6_amd64
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -q -fsSL --max-time 60 "https://pkgs.tailscale.com/stable/$name.tgz" -o "$tmp/ts.tgz"
+    echo "c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7  $tmp/ts.tgz" | sha256sum -c - >/dev/null
+    for bin in tailscale tailscaled; do
+        tar -xzOf "$tmp/ts.tgz" "$name/$bin" > "$tmp/$bin"
+        chmod 700 "$tmp/$bin"
+        mv "$tmp/$bin" "$bin"
+    done
+    sha256sum tailscale tailscaled > binaries.sha256
+fi
+"##
+        let _ = invoke(["bash","-c",script,"install",dir.clone()])?
+        let running = succeeded(run([ts,socket,"status","--json"],10,.None)?)
+        return "{\"running\":$running}"
+    }
+    if verb == "tailscale_signed_in" {
+        for _ in 0..100 {
+            let out = run([ts.clone(),socket.clone(),"status","--json"],10,.None)?
+            if succeeded(out) {
+                let mode = text_at(parse(out.stdout,"tailscale")?,"BackendState") ?? ""
+                if mode == "Running" || mode == "NeedsLogin" {
+                    let signed = mode == "Running"
+                    return "{\"signed_in\":$signed}"
+                }
+            }
+            sleep_ms(100)
+        }
+        fail Fault { message: "tailscaled did not start" }
+    }
+    if verb == "tailscale_up" {
+        let key = param(p,"key")?
+        if !key.starts_with("/tmp/boat-pool-key-") || !is_name(key[5..key.len()],"-") { fail Fault { message: "invalid key path" } }
+        defer std.sys.Fs.remove(key) ?? ()
+        let _ = invoke(["chmod","600",key.clone()])?
+        let _ = invoke([ts,socket,"up","--auth-key=file:$key","--accept-dns=false","--accept-routes=false","--hostname=${param(p,"hostname")?}","--timeout=45s"])?
+        return "{}"
+    }
+    if verb == "tailscale_serve" {
+        let port = count_at(p,"port") ?? 0
+        let _ = invoke([ts.clone(),socket.clone(),"serve","--bg","--tcp=$port","tcp://127.0.0.1:$port"])?
+        let status = parse(invoke([ts.clone(),socket.clone(),"status","--json"])?,"tailscale")?
+        let .Some(net) = status.get_view("CurrentTailnet") else { fail Fault { message: "missing tailnet" } }
+        let .Some(node) = status.get_view("Self") else { fail Fault { message: "missing node" } }
+        return std.json.encode(Endpoint {tailnet:param(net,"StableID")?, name:param(node,"DNSName")?, ip:invoke([ts,socket,"ip","-4"])?})
+    }
+    if verb == "tailscale_logout" {
+        let _ = invoke([ts,socket,"logout"])?
+        return "{}"
+    }
+    fail Fault { message: "invalid tailscale action" }
+}
+
+pub fn worker_action(verb: str, params: str) -> str needs { Machine } fails { Fault } {
+    let home = need(std.sys.Env.var("HOME"),"HOME")?
+    let p = parse(params,"worker parameters")?
+    if verb.starts_with("tailscale_") { return tailscale_action(verb,p,home)? }
+    if verb == "template_check" {
+        if !succeeded(run(["test","-x","$home/.local/bin/t3"],5,.None)?) { fail Fault {message:"the template has no ~/.local/bin/t3"} }
+        if exists("$home/.t3/userdata/statev2.sqlite")? { fail Fault {message:"the template contains T3 state"} }
+        return "{}"
+    }
+    let job = param(p,"job")?
+    if !is_name(job,"-") { fail Fault {message:"invalid job"} }
+    let state = "$home/.boat-pool/$job"
+    private_dir(state)?
+    if verb == "checkout" { return checkout(p,home,job,state)? }
+    if verb == "probe" { return check_server(p,state)? }
+    if verb == "patch" { return export_tree(p,state)? }
+    if verb == "activity" { return inspect_activity(home,state)? }
+    if verb == "read" {
+        let data = std.sys.Fs.read("$state/patch") catch { _ => fail Fault {message:"missing patch"} }
+        let offset = count_at(p,"offset") ?? data.len()
+        let length = count_at(p,"length") ?? 0
+        if offset > data.len() { fail Fault {message:"invalid patch offset"} }
+        let end = if length > data.len()-offset { data.len() } else { offset+length }
+        let encoded = std.enc.base64_str(data[offset..end],.Standard)
+        return "{\"data\":\"$encoded\"}"
+    }
+    if verb == "retire" {
+        let path = "$home/boat-pool/$job/scratch"
+        let pid = server_owner(state,path)?
+        if pid.is_empty() { fail Fault { message: "T3 process no longer belongs to this job" } }
+        let _ = invoke(["kill","-TERM",pid])?
+        for _ in 0..100 {
+            if server_owner(state,path)?.is_empty() {
+                if exists("$home/.t3/userdata")? { let _ = invoke(["mv","$home/.t3/userdata","$state/userdata"])? }
+                return "{}"
+            }
+            sleep_ms(100)
+        }
+        fail Fault { message: "T3 did not exit" }
+    }
+    fail Fault { message:"unknown worker operation" }
+}

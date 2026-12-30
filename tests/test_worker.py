@@ -11,8 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-# The exact text that the executable embeds.
-WORKER = (Path(__file__).parents[1] / "src/worker_script.blood").read_text().split('r##"', 1)[1].rsplit('"##', 1)[0]
+WORKER = Path(os.environ.get("VM_POOL_BIN") or Path(__file__).parents[1] / "build/vm-pool").resolve()
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
@@ -39,7 +38,7 @@ class WorkerTest(unittest.TestCase):
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
     def worker(self, command, ok=True, **params):
-        result = subprocess.run([sys.executable, "-I", "-c", WORKER, command, json.dumps(params)],
+        result = subprocess.run([WORKER, "worker", command, json.dumps(params)],
                                 env=self.env, capture_output=True, text=True)
         value = json.loads(result.stdout)
         self.assertEqual("error" not in value, ok, value)

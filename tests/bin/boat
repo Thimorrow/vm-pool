@@ -145,10 +145,7 @@ if cmd == "exec":
     port = str(box(name)["port"])
     env = {**os.environ, "HOME": str(root / name), "FAKE_ENV_ID": "env-" + ("same" if (root / "same-id").exists() else name)}
     command = command.replace("--port 3773", "--port " + port).replace('"port":3773', '"port":' + port)
-    if sys.platform == "darwin":
-        # The real worker is Linux. Emulate its /proc/PID/cwd lookup on macOS.
-        command = command.replace('os.readlink(f"/proc/{pid}/cwd")',
-            'subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], text=True, capture_output=True).stdout.strip().split(chr(10))[-1][1:]')
+    command = command.replace('"$HOME/.local/bin/vm-pool-worker"', '"$FAKE_WORKER"')
     if detach:
         p = subprocess.Popen(["bash", "-c", command], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

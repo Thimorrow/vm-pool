@@ -27,6 +27,10 @@ vm-pool --help
 
 The build produces a checksummed archive with a `boat-pool` compatibility symlink. Existing config, job paths and service labels retain the old name so upgrades can reconnect to existing jobs. Reinstall the background service if you move the executable. Older GitHub releases predate InstaBox support.
 
+## Install the worker
+
+The pool runs the same native Blood program on the controller and on Linux. [Install the Linux build](docs/worker.md) as `~/.local/bin/vm-pool-worker` on each dedicated machine or template before starting jobs. Upgrade older templates first. Python is only used by the offline test suite.
+
 ## First run on Heaven
 
 [Prepare a clean snapshot](docs/heaven.md) and configure the project, snapshot and source ID. If this is your first pool, run `vm-pool init --cloud heaven`. Then try an empty checkout.

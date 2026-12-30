@@ -144,7 +144,7 @@ priv fn read_json<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { Faul
     std.json.decode<T>(text) catch { _ => fail Fault { message: "invalid contents in $path" } }
 }
 
-priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { Fault } {
+pub fn exists(path: str) -> bool needs { std.sys.Fs } fails { Fault } {
     std.sys.Fs.exists(path) catch { _ => fail Fault { message: "cannot access $path" } }
 }
 
