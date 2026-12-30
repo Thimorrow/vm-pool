@@ -130,6 +130,11 @@ class CliTest(unittest.TestCase):
         Path(job["checkout"], "file").write_text("cubicle patch")
         self.cli("pause", name)
         self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        # Cubicle paused the idle Box itself, and T3 answers late after the resume.
+        self.edit(self.box(job), state="paused")
+        (self.root / "slow-identity").touch()
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        self.assertFalse((self.root / "slow-identity").exists())
         self.assertIn("cubicle patch", Path(self.cli("collect", name)["patch"]).read_text())
         self.edit(self.box(job), environment={"name": "unexpected"})
         self.cli("close", name, code=1)

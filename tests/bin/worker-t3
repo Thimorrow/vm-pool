@@ -18,6 +18,10 @@ con.commit(); con.close()
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/.well-known/t3/environment":
+            slow = Path(os.environ["FAKE_ROOT"], "slow-identity")
+            if slow.exists():
+                slow.unlink()
+                return self.send_error(503)
             self.send_response(200); self.end_headers()
             self.wfile.write(json.dumps({"environmentId": os.environ["FAKE_ENV_ID"]}).encode())
             return

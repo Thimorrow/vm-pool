@@ -547,8 +547,14 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         }
     }
     let limit = deadline(SERVER_SECONDS)
+    // A resumed Cubicle Box may need a fresh T3 process. Its listener can
+    // open before the identity endpoint is ready. Keep requiring the same ID.
+    let identity_limit = deadline(15)
     while state != "running" {
-        if state == "foreign" { fail Fault { message: "another process uses port $REMOTE_PORT on the worker" } }
+        if state == "foreign" && (job.cubicle_snapshot.is_empty() || job.phase != "resuming"
+            || job.environment.is_none() || std.sys.Clock.now() > identity_limit) {
+            fail Fault { message: "another process uses port $REMOTE_PORT on the worker" }
+        }
         if std.sys.Clock.now() > limit { fail Fault { message: "T3 did not start on the worker" } }
         sleep_ms(1000)
         state = server(job)?
