@@ -261,6 +261,68 @@ class CliTest(unittest.TestCase):
         setup.write_text("true")
         self.assertEqual(self.cli("reconnect", failed["job"])["phase"], "ready")
 
+    def promigence(self):
+        (self.home / ".config/boat-pool/config.json").unlink()
+        path = self.home / "cloud.env"
+        path.write_text("TS_CLIENT_ID=id\nTS_CLIENT_SECRET=SECRET\nTS_TAILNET_ID=tn-1\n")
+        path.chmod(0o600)
+        self.cli("init", "--cloud", "promigence", "--tailscale", str(path))
+        self.env["VM_POOL_PROMIGENCE_SNAPSHOT"] = "t3-lean"
+        return ("start", "--cloud", "promigence", "--no-login", "@scratch", "-", "codex")
+
+    def test_promigence_lifecycle(self):
+        args = self.promigence()
+        (self.root / "lose-reply").touch()
+        job = self.cli(*args)["jobs"][0]
+        name = job["job"]
+        self.assertEqual(job["host"], f"promigence-{name}.tail1.ts.net")
+        self.assertEqual(len(self.calls("fork")), 1)
+        Path(job["checkout"], "file").write_text("promigence patch")
+        self.cli("pause", name)
+        (self.root / "slow-identity").touch()
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        self.assertIn("promigence patch", Path(self.cli("collect", name)["patch"]).read_text())
+        tags = dict(pool=job["pool"], job=name)
+        self.edit(self.box(job), labels=dict(tags, job="foreign"))
+        self.cli("close", name, code=1)
+        self.edit(self.box(job), labels=tags, snapshot="snap_2")
+        self.cli("close", name, code=1)
+        self.assertFalse([c for c in self.calls("sandbox") if c[1] == "kill"])
+        self.edit(self.box(job), snapshot="snap_1")
+        self.assertEqual(self.cli("close", name)["result"], "deleted")
+        self.assertEqual(json.loads(self.box(job).read_text())["state"], "ended")
+        self.assertNotIn("SECRET", (self.root / "calls").read_text())
+
+    def test_promigence_deadline(self):
+        job = self.cli(*self.promigence())["jobs"][0]
+        name = job["job"]
+        self.edit(self.box(job), elapsed=2900000)
+        self.assertEqual(self.sweep(), {})
+        # Less than ten minutes are left. The patch is saved, although the worker was just in use.
+        Path(job["checkout"], "file").write_text("late patch")
+        self.edit(self.box(job), elapsed=3100000)
+        (self.root / "no-pause").touch()
+        self.assertIn("pause unconfirmed", self.sweep()[name])
+        (self.root / "no-pause").unlink()
+        self.assertEqual(self.sweep(), {name: "paused"})
+        self.assertIn("late patch", Path(json.loads(self.record(job).read_text())["patch"]).read_text())
+        # The rest of the time is for collecting.
+        self.cli("reconnect", name)
+        self.assertEqual(self.sweep(), {})
+        self.cli("collect", name)
+        self.edit(self.box(job), state="ended")
+        self.assertEqual(self.cli("close", name)["result"], "already gone")
+
+    def test_promigence_limits(self):
+        args = self.promigence()
+        self.cli("start", "--cloud", "promigence", "@scratch", "-", "codex", code=2)
+        self.cli(*args[:4], "owner/project", "a"*40, "codex", code=1)
+        self.assertFalse(self.calls("fork"))
+        (self.root / "empty").touch()
+        failed = self.cli(*args, code=1)
+        self.assertIn("credits do not cover", failed["batch_error"])
+        self.assertEqual(self.cli("close", failed["jobs"][0]["job"])["result"], "never created")
+
     def test_heaven_lifecycle(self):
         (self.home / ".config/boat-pool/config.json").unlink()
         self.cli("init", "--cloud", "heaven")

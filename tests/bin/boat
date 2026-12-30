@@ -14,6 +14,7 @@ hvn = Path(sys.argv[0]).name == "hvn"
 ssh = Path(sys.argv[0]).name == "ssh"
 cb = Path(sys.argv[0]).name == "cubicle"
 an = Path(sys.argv[0]).name == "anona-compute"
+pr = Path(sys.argv[0]).name == "promigence"
 if hvn:
     assert args.pop(0) == "sandbox"
 elif ssh:
@@ -30,7 +31,7 @@ elif ssh:
         else:
             assert args[-1].startswith("runuser -u user -- timeout")
             args = ["exec", args[-2].removesuffix(".hvn")]
-elif not ib and not cb and not an:
+elif not ib and not cb and not an and not pr:
     assert [args.pop(0), args.pop(0)] == ["--json", "--no-update"]
 cmd = args.pop(0)
 with (root / "calls").open("a") as f:
@@ -119,6 +120,62 @@ if an:
     assert cmd == "exec" and args[-4:-2] == ["--", "bash"]
     key_input = "--stdin" in args
     args = (["--detach"] if "--background" in args else []) + [args[0], args[-1]]
+
+if pr:
+    import uuid
+    def show(name):
+        b = box(name)
+        return dict(sandbox_id=name, snapshot_id=b.get("snapshot", "snap_1"), state=b["state"], labels=b["labels"],
+                    timeout_ms=3600000, elapsed_ms=b.get("elapsed", 1000))
+    def refuse(message, code): out({"ok": False, "error": {"message": message}}, code)
+    if cmd == "snapshot":
+        assert args == ["inspect", "t3-lean", "--json"]
+        out({"snapshot": dict(snapshot_id="snap_1", verified=True, visibility="private", tier="small")})
+    if cmd == "fork":
+        assert [option(n) for n in ("--snapshot", "--count", "--timeout", "--cap")] == ["snap_1", "1", "1h", "0.25"]
+        assert option("--idempotency-key") == labels()["job"]
+        if (root / "empty").exists(): refuse("Available credits do not cover this", 5)
+        name = "sbx_" + uuid.uuid4().hex[:24]
+        (root / name / ".local/bin").mkdir(parents=True)
+        (root / name / ".local/bin/t3").symlink_to(Path(__file__).with_name("worker-t3"))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            save(name, dict(state="ready", labels=labels(), port=sock.getsockname()[1]))
+        out({}, 9 if (root / "lose-reply").exists() else 0)
+    if cmd == "sandbox":
+        op, *args = args
+        assert args[-1] == "--json"
+        if op == "list":
+            assert "ended" not in option("--state")
+            found = [show(p.parent.name) for p in root.glob("sbx_*/box.json")]
+            out({"sandboxes": [b for b in found if labels().items() <= b["labels"].items() and b["state"] != "ended"]})
+        if not (root / args[0] / "box.json").exists(): refuse("not found", 8)
+        if op == "info": out({"sandbox": show(args[0])})
+        if op == "pause" and (root / "no-pause").exists(): refuse("try again", 1)
+        # A pause ends the commands that were started in the background.
+        for pid in (root / args[0] / "pids").read_text().split() if (root / args[0] / "pids").exists() else []:
+            try: os.killpg(int(pid), signal.SIGKILL)
+            except ProcessLookupError: pass
+        if op == "pause": (root / args[0] / ".local/boat-ts/state.json").unlink(missing_ok=True)
+        save(args[0], {**box(args[0]), "state": {"pause": "paused", "resume": "ready", "kill": "ended"}[op]})
+        out({})
+    assert cmd == "exec"
+    name = option("--sandbox")
+    if args[0] == "stdin":
+        waiting = root / name / args[1]
+        done = subprocess.run([sys.argv[0], "exec", "--sandbox", name, "--input", "--", "bash", "-c", waiting.read_text()], input=sys.stdin.read(), text=True)
+        waiting.write_text(str(done.returncode))
+        out({})
+    if args[0] == "output":
+        assert args[-1] == "--follow"
+        raise SystemExit(int((root / name / args[1]).read_text()))
+    assert args[-4:-2] in (["--", "bash"],) and args[-1].startswith("cd; ") or "--input" in args
+    if "--stdin" in args:
+        exec_id = "x_" + uuid.uuid4().hex
+        (root / name / exec_id).write_text(args[-1])
+        out({"exec_id": exec_id})
+    key_input = "--input" in args
+    args = (["--detach"] if "--background" in args else []) + [name, args[-1]]
 
 if hvn:
     assert args[:3] == ["--json", "--project", "test-project"]
@@ -236,10 +293,10 @@ if cmd == "exec":
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for pids in (root / "pids", root / name / "pids"):
             with pids.open("a") as f: f.write(f"{p.pid}\n")
-        out({"processId": p.pid})
+        out({"processId": p.pid, "exec_id": "x_1"})
     p = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True,
                        input=sys.stdin.read() if key_input else None)
-    if ssh or cb or an:
+    if ssh or cb or an or pr:
         print(p.stdout, end="")
         raise SystemExit(p.returncode)
     if (root / "corrupt").exists() and '"data"' in p.stdout:

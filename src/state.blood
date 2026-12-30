@@ -46,6 +46,9 @@ pub struct Job {
     pub cubicle_snapshot: str = ""
     pub anona_template: str = ""
     pub celesto: bool = false
+    pub promigence_snapshot: str = ""
+    /// Paused once because its running time was nearly used up.
+    pub promigence_late: bool = false
     pub instabox: bool = false
     pub heaven_project: str = ""
     pub heaven_source: str = ""
@@ -84,6 +87,11 @@ pub fn hex_id(bytes: u64) -> str needs { std.sys.Random } fails { Fault } {
 
 pub fn now_text() -> str needs { std.sys.Clock } {
     std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+pub fn in_seconds(count: u64) -> str needs { std.sys.Clock } {
+    let then = std.time.add(std.sys.Clock.wall(), std.time.seconds(count.to_i64())) catch { std.Overflow { .. } => return "" }
+    std.time.format_rfc3339(then)
 }
 
 priv fn root(variable: str, fallback: str) -> str needs { std.sys.Env } fails { Fault } {

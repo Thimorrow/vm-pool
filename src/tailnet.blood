@@ -99,6 +99,8 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             an_detach(sandbox,cmd)?
         } else if job.celesto {
             ce_detach(sandbox,cmd)?
+        } else if !job.promigence_snapshot.is_empty() {
+            let _ = pr_detach(sandbox,cmd,false)?
         } else if job.instabox {
             ib(["exec",sandbox.clone(),"--background","--",cmd])?
         } else if !job.heaven_project.is_empty() {
@@ -111,7 +113,7 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             if remote(sandbox,alias,30)? is .Err(_) { fail Fault {message:"cannot link the Boat socket"} }
         }
     }
-    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.celesto { "celesto" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
+    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.celesto { "celesto" } else if !job.promigence_snapshot.is_empty() { "promigence" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
     let name = "$provider-${job.job}"
     if !true_at(worker(sandbox, "tailscale_signed_in", "{}", 60)?, "signed_in") {
         let suffix = hex_id(8)?
@@ -122,6 +124,8 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
         if job.celesto {
             // Its exec has no stdin. The key stays out of local process lists and works only once.
             if remote(sandbox,"printf %s ${quote(key)} | bash -c ${quote(body)}",60)? is .Err(_) { fail Fault {message:"Tailscale sign-in failed on celesto"} }
+        } else if !job.promigence_snapshot.is_empty() {
+            if !pr_input(sandbox,body,key)? { fail Fault {message:"Tailscale sign-in failed on promigence"} }
         } else if !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || job.instabox || !job.heaven_project.is_empty() {
             let args = heaven_ssh()
             if !job.cubicle_snapshot.is_empty() {

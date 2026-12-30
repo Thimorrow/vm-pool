@@ -1,0 +1,131 @@
+/// Temporary, login-free Promigence workers, forked from one clean custom snapshot.
+namespace vm_pool
+
+/// Running time of a worker in total. Promigence then deletes it with its files, and new accounts
+/// cannot extend it. `sweep` pauses the worker before that.
+priv const PROMIGENCE_TTL: str = "1h"
+/// Promigence refuses a worker whose full running time costs more than this many dollars.
+priv const PROMIGENCE_CAP: str = "0.25"
+
+pub fn pr_id(id: str) -> bool { id.starts_with("sbx_") && is_name(id,"_") }
+
+priv fn promigence(args: Vec<str>, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { Fault } {
+    let full: Vec<str> = ["promigence"]
+    for arg in args { full.push(arg.clone()) }
+    full.push("--json")
+    run(full, seconds, .None)?
+}
+
+priv fn pr_detail(output: std.sys.Output) -> str {
+    if (try std.json.Value.parse(output.stdout)) is .Ok(reply) {
+        if reply.get_view("error") is .Some(problem) { return text_at(problem,"message") ?? "no detail" }
+    }
+    "no detail"
+}
+
+/// Returns the ID of the configured snapshot. The name can move to another one later.
+pub fn pr_plan() -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let name = need(std.sys.Env.var("VM_POOL_PROMIGENCE_SNAPSHOT"),"VM_POOL_PROMIGENCE_SNAPSHOT")?
+    if !is_name(name,"_-") { fail Fault {message:"invalid Promigence snapshot"} }
+    let output = promigence(["snapshot","inspect",name.clone()],60)?
+    if !succeeded(output) {
+        let detail = pr_detail(output)
+        fail Fault {message:"cannot inspect Promigence snapshot $name: $detail"}
+    }
+    let info = parse(output.stdout,"promigence snapshot inspect")?
+    let .Some(found) = info.get_view("snapshot") else { fail Fault {message:"Promigence snapshot missing"} }
+    let id = text_at(found,"snapshot_id") ?? ""
+    if !true_at(found,"verified") || text_at(found,"visibility") != .Some("private") || text_at(found,"tier") != .Some("small") || !is_name(id,"_") {
+        fail Fault {message:"expected your own verified Promigence snapshot of the size small"}
+    }
+    id
+}
+
+/// Returns the state, and when Promigence deletes the running worker.
+pub fn pr_state(job: Job, config: Config) -> (str,str) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let id = need(job.sandbox,"Promigence sandbox")?
+    if !pr_id(id) { fail Fault {message:"invalid Promigence sandbox ID"} }
+    let output = promigence(["sandbox","info",id.clone()],60)?
+    // The CLI exits with 8 only when the API reports that the sandbox does not exist.
+    if output.status == .Code(8) { fail Fault {message:"Promigence sandbox $id does not exist",gone:true} }
+    if !succeeded(output) {
+        let detail = pr_detail(output)
+        fail Fault {message:"cannot inspect Promigence sandbox $id: $detail"}
+    }
+    let info = parse(output.stdout,"promigence sandbox info")?
+    let .Some(box) = info.get_view("sandbox") else { fail Fault {message:"Promigence sandbox missing"} }
+    let .Some(labels) = box.get_view("labels") else { fail Fault {message:"Promigence labels missing"} }
+    if job.pool != config.pool || text_at(box,"sandbox_id") != .Some(id.clone())
+        || text_at(box,"snapshot_id") != .Some(job.promigence_snapshot.clone())
+        || text_at(labels,"pool") != .Some(config.pool.clone()) || text_at(labels,"job") != .Some(job.job.clone()) {
+        fail Fault {message:"Promigence ownership check failed for $id"}
+    }
+    let state = text_at(box,"state") ?? "unknown"
+    if state == "ended" { fail Fault {message:"Promigence sandbox $id does not exist",gone:true} }
+    if state == "paused" { return ("archived","") }
+    // The pool reserves "running" for a busy Boat agent.
+    if state != "ready" && state != "running" { return (state,"") }
+    let until = match (count_at(box,"timeout_ms"),count_at(box,"elapsed_ms")) {
+        (.Some(total),.Some(used)) => in_seconds(if total > used { (total-used)/1000 } else { 0 }),
+        _ => "",
+    }
+    ("idle",until)
+}
+
+pub fn pr_find(mut job: Job, config: Config) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
+    let output = promigence(["sandbox","list","--state","queued,awaiting_capacity,ready,running,paused",
+        "--label","pool=${config.pool}","--label","job=${job.job}"],60)?
+    if !succeeded(output) { fail Fault {message:"cannot list Promigence sandboxes for ${job.job}"} }
+    let reply = parse(output.stdout,"promigence sandbox list")?
+    let .Some(boxes) = reply.get_view("sandboxes") else { fail Fault {message:"Promigence returned no sandbox list"} }
+    if !boxes.is_array() || boxes.len() > 1 { fail Fault {message:"ambiguous Promigence sandbox list"} }
+    if boxes.len() == 0 { return false }
+    let candidate = job.clone()
+    candidate.sandbox = text_at(boxes.at(0) ?? .Null,"sandbox_id")
+    let _ = pr_state(candidate,config)?
+    job.sandbox = candidate.sandbox.clone()
+    job.save()?
+    true
+}
+
+pub fn pr_create(mut job: Job, config: Config) needs { Machine } fails { Fault } {
+    // The sandbox is found by its labels, also after a lost reply. Never repeat create.
+    let reply = promigence(["fork","--snapshot",job.promigence_snapshot.clone(),"--count","1","--timeout",PROMIGENCE_TTL,
+        "--cap",PROMIGENCE_CAP,"--label","pool=${config.pool}","--label","job=${job.job}","--idempotency-key",job.job.clone()],150)?
+    if !pr_find(mut job,config)? {
+        let detail = pr_detail(reply)
+        fail Fault {message:"Promigence creation unconfirmed: $detail"}
+    }
+}
+
+pub fn pr_action(job: Job, config: Config, action: str) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let (state,_) = pr_state(job,config)?
+    if action == "pause" && state == "archived" { return }
+    let id = need(job.sandbox,"Promigence sandbox")?
+    let output = promigence(["sandbox",action.clone(),id.clone()],150)?
+    if !succeeded(output) {
+        let detail = pr_detail(output)
+        fail Fault {message:"Promigence $action unconfirmed for $id: $detail"}
+    }
+}
+
+/// Starts a command that outlives the call, and returns its ID. It ends when the worker is paused.
+pub fn pr_detach(id: str, command: str, input: bool) -> str needs { std.sys.Process } fails { Fault } {
+    if !pr_id(id) { fail Fault {message:"invalid Promigence sandbox ID"} }
+    let args: Vec<str> = ["promigence","exec","--sandbox",id.clone(),"--background","--timeout",PROMIGENCE_TTL,"--json"]
+    if input { args.push("--stdin") }
+    for arg in ["--","bash","-ec","cd; $command"] { args.push(arg.clone()) }
+    let output = run(args,90,.None)?
+    if !succeeded(output) {
+        let detail = pr_detail(output)
+        fail Fault {message:"Promigence background command failed: $detail"}
+    }
+    need(text_at(parse(output.stdout,"promigence exec")?,"exec_id"),"Promigence command ID")?
+}
+
+/// Runs a command that reads `input`. Only background commands have a stdin.
+pub fn pr_input(id: str, command: str, input: str) -> bool needs { std.sys.Process } fails { Fault } {
+    let exec = pr_detach(id,command,true)?
+    if !succeeded(run(["promigence","exec","stdin",exec.clone(),"--sandbox",id.clone(),"--json"],60,.Some(input.clone()))?) { return false }
+    succeeded(run(["promigence","exec","output",exec.clone(),"--sandbox",id.clone(),"--follow"],90,.None)?)
+}
