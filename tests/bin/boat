@@ -12,6 +12,7 @@ key_input = False
 ib = Path(sys.argv[0]).name == "instabox"
 hvn = Path(sys.argv[0]).name == "hvn"
 ssh = Path(sys.argv[0]).name == "ssh"
+cb = Path(sys.argv[0]).name == "cubicle"
 if hvn:
     assert args.pop(0) == "sandbox"
 elif ssh:
@@ -28,7 +29,7 @@ elif ssh:
         else:
             assert args[-1].startswith("runuser -u user -- timeout")
             args = ["exec", args[-2].removesuffix(".hvn")]
-elif not ib:
+elif not ib and not cb:
     assert [args.pop(0), args.pop(0)] == ["--json", "--no-update"]
 cmd = args.pop(0)
 with (root / "calls").open("a") as f:
@@ -43,6 +44,40 @@ def box(name):
 def save(name, value): (root / name / "box.json").write_text(json.dumps(value))
 def option(name): return args[args.index(name) + 1]
 def labels(): return dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
+
+if cb:
+    import uuid
+    if cmd == "snapshots":
+        assert args == ["get", os.environ["VM_POOL_CUBICLE_SNAPSHOT"], "--json"]
+        out(dict(id=args[1], state="complete", size="small"))
+    if cmd == "boxes":
+        op, target = args[:2]
+        if op == "create":
+            assert "--no-memory" in args and "--wait" in args and option("--pause-on-idle-seconds") == "900"
+            name = str(uuid.uuid4())
+            bindir = root / name / ".local/bin"
+            bindir.mkdir(parents=True)
+            (bindir / "t3").symlink_to(Path(__file__).with_name("worker-t3"))
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                save(name, dict(id=name, name=target, state="running", labels=labels(), size="small",
+                                sourceSnapshotId=option("--snapshot"), environment=None, port=sock.getsockname()[1]))
+            if (root / "lose-reply").exists(): out({}, 1)
+            out(box(name))
+        if op == "list":
+            out([box(p.name) for p in root.glob("????????-????-????-????-????????????")
+                 if box(p.name)["labels"] == labels()])
+        if op == "get":
+            out(box(target))
+        assert args[2:] == ["--wait"] and op in ("pause", "start", "delete")
+        if op == "delete":
+            (root / target / "box.json").unlink()
+        else:
+            save(target, {**box(target), "state": "paused" if op == "pause" else "running"})
+        out({})
+    assert cmd == "exec" and args[-4:-2] == ["--", "bash"]
+    key_input = "--stdin-file" in args
+    args = (["--detach"] if "--detach" in args else []) + [args[0], args[-1]]
 
 if hvn:
     assert args[:3] == ["--json", "--project", "test-project"]
@@ -142,7 +177,7 @@ if cmd == "files":
     assert args[0] == "put"; box(args[1]); shutil.copy(args[2], args[3]); out({"ok": True})
 if cmd == "exec":
     if ssh and not key_input: args.append(sys.stdin.read())
-    if box(args[-2])["state"] != ("running" if ssh or hvn else "ready"): out({"event": "error", "error": "not running", "status": 409}, 1)
+    if box(args[-2])["state"] != ("running" if ssh or hvn or cb else "ready"): out({"event": "error", "error": "not running", "status": 409}, 1)
     detach = "--detach" in args
     name, command = args[-2:]
     port = str(box(name)["port"])
@@ -163,7 +198,7 @@ if cmd == "exec":
         out({"processId": p.pid})
     p = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True,
                        input=sys.stdin.read() if key_input else None)
-    if ssh:
+    if ssh or cb:
         print(p.stdout, end="")
         raise SystemExit(p.returncode)
     if (root / "corrupt").exists() and '"data"' in p.stdout:

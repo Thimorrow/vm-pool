@@ -1,0 +1,102 @@
+/// Temporary, login-free Cubicle workers. Keep the provider UUID as the sandbox ID.
+namespace vm_pool
+
+pub fn cb_uuid(id: str) -> bool {
+    if id.len() != 36 { return false }
+    let parts = id.split("-")
+    if parts.len() != 5 { return false }
+    let sizes: Vec<u64> = [8,4,4,4,12]
+    for i in 0..5 {
+        if parts[i].len() != sizes[i] || !std.enc.is_lower_hex(parts[i]) { return false }
+    }
+    true
+}
+
+priv fn cb_read(kind: str, id: str) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let output = run(["cubicle",kind.clone(),"get",id.clone(),"--json"],60,.None)?
+    if !succeeded(output) { fail Fault {message:"cannot inspect Cubicle $kind $id; check cubicle login and organization"} }
+    parse(output.stdout,"cubicle get")?
+}
+
+pub fn cb_plan() -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let id = need(std.sys.Env.var("VM_POOL_CUBICLE_SNAPSHOT"),"VM_POOL_CUBICLE_SNAPSHOT")?
+    if !cb_uuid(id) { fail Fault {message:"expected a Cubicle snapshot UUID"} }
+    let snap = cb_read("snapshots",id)?
+    if text_at(snap,"id") != .Some(id.clone()) || text_at(snap,"state") != .Some("complete")
+        || text_at(snap,"size") != .Some("small") {
+        fail Fault {message:"expected a complete small Cubicle snapshot"}
+    }
+    id
+}
+
+priv fn cb_inspect(job: Job, config: Config) -> (str,str) needs { std.sys.Process } fails { Fault } {
+    let name = "t3-${job.job}"
+    let box = cb_read("boxes",need(job.sandbox,"Cubicle Box ID")?)?
+    let id = text_at(box,"id") ?? ""
+    let .Some(labels) = box.get_view("labels") else { fail Fault {message:"Cubicle labels missing"} }
+    let .Some(env) = box.get_view("environment") else { fail Fault {message:"Cubicle environment missing"} }
+    if !cb_uuid(id) || job.pool != config.pool || (job.sandbox.is_some() && job.sandbox != .Some(id.clone()))
+        || text_at(box,"name") != .Some(name.clone()) || text_at(box,"sourceSnapshotId") != .Some(job.cubicle_snapshot.clone())
+        || text_at(labels,"pool") != .Some(config.pool.clone()) || text_at(labels,"job") != .Some(job.job.clone())
+        || text_at(box,"size") != .Some("small") || !env.is_null() {
+        fail Fault {message:"Cubicle ownership or configuration mismatch for $name"}
+    }
+    let state = text_at(box,"state") ?? "unknown"
+    // The pool reserves "running" for a busy Boat agent.
+    let mapped = if state == "running" { "idle" } else if state == "paused" { "archived" }
+        else if state == "pausing" { "archiving" } else if state == "failed" { "error" } else { state.clone() }
+    (id,mapped)
+}
+
+pub fn cb_state(job: Job, config: Config) -> str needs { std.sys.Process } fails { Fault } {
+    let (_,state) = cb_inspect(job,config)?
+    state
+}
+
+pub fn cb_find(mut job: Job, config: Config) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
+    let output = run(["cubicle","boxes","list","--json","--label","pool=${config.pool}","--label","job=${job.job}"],60,.None)?
+    if !succeeded(output) { fail Fault {message:"cannot list Cubicle Boxes for ${job.job}"} }
+    let boxes = parse(output.stdout,"cubicle boxes list")?
+    if !boxes.is_array() || boxes.len() > 1 { fail Fault {message:"ambiguous Cubicle Box list"} }
+    if boxes.len() == 0 { return false }
+    let id = need(text_at(boxes.at(0) ?? .Null,"id"),"Cubicle Box ID")?
+    if !cb_uuid(id) { fail Fault {message:"invalid Cubicle Box ID"} }
+    let candidate = job.clone()
+    candidate.sandbox = .Some(id.clone())
+    cb_inspect(candidate,config)?
+    job.sandbox = .Some(id)
+    job.save()?
+    true
+}
+
+pub fn cb_create(mut job: Job, config: Config) needs { Machine } fails { Fault } {
+    // Resolve a lost response by unique name and labels. Never repeat create.
+    let reply = run(["cubicle","boxes","create","t3-${job.job}","--snapshot",job.cubicle_snapshot.clone(),
+        "--no-memory","--label","pool=${config.pool}","--label","job=${job.job}",
+        "--pause-on-idle-seconds","900","--wait","--json"],630,.None)?
+    if succeeded(reply) {
+        if (try std.json.Value.parse(reply.stdout)) is .Ok(box) {
+            let id = text_at(box,"id") ?? ""
+            if cb_uuid(id) {
+                job.sandbox = .Some(id)
+                job.save()?
+                let _ = cb_inspect(job,config)?
+                return
+            }
+        }
+    }
+    if !cb_find(mut job,config)? { fail Fault {message:"Cubicle creation unconfirmed; check account before retrying"} }
+}
+
+pub fn cb_action(job: Job, config: Config, action: str) needs { std.sys.Process } fails { Fault } {
+    let (id,state) = cb_inspect(job,config)?
+    if action == "pause" && state == "archived" { return }
+    let output = run(["cubicle","boxes",action.clone(),id.clone(),"--wait"],630,.None)?
+    if !succeeded(output) { fail Fault {message:"Cubicle $action unconfirmed for $id"} }
+}
+
+pub fn cb_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    if !cb_uuid(id) { fail Fault {message:"invalid Cubicle ID"} }
+    let output = run(["cubicle","exec",id.clone(),"--detach","--timeout","604800","--","bash","-ec",command.clone()],90,.None)?
+    if !succeeded(output) { fail Fault {message:"Cubicle background command failed"} }
+}

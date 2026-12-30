@@ -13,6 +13,8 @@ Both workers fetch the same commit from GitHub. `start` launches T3 Code on each
 
 Already using Boat? Give your coding agent [AGENTS.md](AGENTS.md) and ask it to try one scratch worker, show you the patch and close the worker.
 
+[Temporary Cubicle workers](docs/cubicle.md) support login-free scratch jobs over Tailscale.
+
 ## Install
 
 Build the native CLI with [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) on macOS arm64 or Linux arm64/x86-64. Install Git, T3 and the CLI for your cloud. From a source checkout:

@@ -4,7 +4,7 @@ namespace vm_pool
 priv const USAGE: str = """
 usage: vm-pool COMMAND
 
-Manage isolated T3 Code workers on Boat, Heaven and InstaBox. Results are JSON.
+Manage isolated T3 Code workers on Boat, Heaven, Cubicle and InstaBox. Results are JSON.
 
   init --template BOX --environment NAME [--access LEVEL] [--tailscale FILE] [--force]
                                  write the private user configuration
@@ -13,8 +13,10 @@ Manage isolated T3 Code workers on Boat, Heaven and InstaBox. Results are JSON.
   init --cloud instabox [--tailscale FILE] [--force]
   instabox-workers               list dedicated machines and reservations
   start --cloud heaven [--no-login] @scratch - PROVIDER...
+  init --cloud cubicle --tailscale FILE
+  start --cloud cubicle --no-login @scratch - PROVIDER...
   start --cloud instabox @scratch - PROVIDER...
-  pause JOB                      pause a Heaven or InstaBox worker
+  pause JOB                      pause a Heaven, Cubicle or InstaBox worker
   start OWNER/REPO SHA PROVIDER...
   start @scratch - PROVIDER...   start one isolated worker per provider
                                  (codex, claudeAgent, antigravity)
@@ -72,7 +74,8 @@ priv fn init(args: Vec<str>) -> str
         }
     }
     if !cloud.is_empty() {
-        if (cloud != "instabox" && cloud != "heaven") || !template.is_empty() || !environment.is_empty() {
+        if cloud == "cubicle" && tailscale.is_empty() { fail Usage { message: "Cubicle requires --tailscale FILE" } }
+        if (cloud != "cubicle" && cloud != "instabox" && cloud != "heaven") || !template.is_empty() || !environment.is_empty() {
             fail Usage { message: "choose a standalone cloud or a Boat template" }
         }
         template = "$cloud-only"
@@ -97,8 +100,9 @@ priv fn dispatch(args: Vec<str>) -> Report needs { Machine } fails { Fault, Usag
         return Report { json: std.json.encode(instabox_workers(load_config()?)?) }
     }
     if verb == "start" && args.len() >= 6 && args[1] == "--cloud" {
-        if args[2] != "heaven" && args[2] != "instabox" && args[2] != "boat" { fail Usage { message: "unknown cloud" } }
-        let i: u64 = if args[2] == "heaven" && args[3] == "--no-login" { 4 } else { 3 }
+        if args[2] == "cubicle" && args[3] != "--no-login" { fail Usage { message: "Cubicle requires --no-login" } }
+        if args[2] != "cubicle" && args[2] != "heaven" && args[2] != "instabox" && args[2] != "boat" { fail Usage { message: "unknown cloud" } }
+        let i: u64 = if (args[2] == "cubicle" || args[2] == "heaven") && args[3] == "--no-login" { 4 } else { 3 }
         if args.len() < i + 3 { fail Usage { message: "expected repository, commit and provider" } }
         let started = start(args[i], args[i+1], args.slice(i+2, args.len()), args[2])?
         return Report { json: std.json.encode(started), ok: started.ok }

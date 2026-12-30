@@ -57,10 +57,10 @@ priv fn sweep_job(mut job: Job, config: Config) -> str needs { Machine } fails {
     }
     // Boat reports "running" only while its own integrated agent works on a prompt.
     if owned(job, config)? == "running" { return action }
-    if job.instabox || !job.heaven_project.is_empty() {
+    if !job.cubicle_snapshot.is_empty() || job.instabox || !job.heaven_project.is_empty() {
         disconnect(mut job)?
         leave_tailnet(job)?
-        if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
+        if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
         job.phase = "paused"
         job.save()?
         return "paused"
@@ -101,7 +101,7 @@ pub fn sweep() -> Vec<Swept> needs { Machine } fails { Fault } {
         if !action.is_empty() { swept.push(Swept { job: job.job.clone(), action }) }
     }
     let root = state_dir()?
-    if config.template == "instabox-only" || config.template == "heaven-only" { return swept }
+    if config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { return swept }
     let stamp = "$root/template-check"
     if older_than(std.sys.Fs.read_text(stamp) ?? "", TEMPLATE_CHECK_SECONDS) {
         // Written first: a failure must not resume the template again every minute.
@@ -132,7 +132,7 @@ priv fn stopped_and_saved(box: std.json.Value) -> bool {
 /// Starts the template for a moment when its snapshot is twelve days old, so that Boat keeps it.
 pub fn maintain() -> Maintained needs { Machine } fails { Fault } {
     let config = load_config()?
-    if config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "maintain requires a Boat template" } }
+    if config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "maintain requires a Boat template" } }
     let id = config.template.clone()
     let guard = pool_lock()?
     defer std.sys.Fs.close_quiet(move guard)

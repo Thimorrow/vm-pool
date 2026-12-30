@@ -115,6 +115,44 @@ class CliTest(unittest.TestCase):
                         VM_POOL_HEAVEN_SNAPSHOT="clean")
         return ("start", "--cloud", "heaven", "--no-login", "@scratch", "-", "codex")
 
+    def test_cubicle_lifecycle(self):
+        (self.home / ".config/boat-pool/config.json").unlink()
+        path = self.home / "cloud.env"
+        path.write_text("TS_CLIENT_ID=id\nTS_CLIENT_SECRET=SECRET\nTS_TAILNET_ID=tn-1\n")
+        path.chmod(0o600)
+        self.cli("init", "--cloud", "cubicle", "--tailscale", str(path))
+        self.env["VM_POOL_CUBICLE_SNAPSHOT"] = "5a7c9e1b-3d5f-4a6b-8c0d-2e4f6a8b0c3d"
+        (self.root / "lose-reply").touch()
+        job = self.cli("start", "--cloud", "cubicle", "--no-login", "@scratch", "-", "codex")["jobs"][0]
+        name = job["job"]
+        self.assertEqual(job["host"], f"cubicle-{name}.tail1.ts.net")
+        self.assertEqual(sum(call[1] == "create" for call in self.calls("boxes")), 1)
+        Path(job["checkout"], "file").write_text("cubicle patch")
+        self.cli("pause", name)
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        self.assertIn("cubicle patch", Path(self.cli("collect", name)["patch"]).read_text())
+        self.edit(self.box(job), environment={"name": "unexpected"})
+        self.cli("close", name, code=1)
+        self.edit(self.box(job), environment=None, labels={"job": "foreign", "pool": job["pool"]})
+        self.cli("close", name, code=1)
+        self.assertFalse(any(call[1] == "delete" for call in self.calls("boxes")))
+        self.edit(self.box(job), labels={"job": name, "pool": job["pool"]})
+        self.assertEqual(self.cli("close", name)["result"], "deleted")
+        self.assertFalse(self.box(job).exists())
+        self.assertFalse(self.links())
+        self.assertNotIn("SECRET", (self.root / "calls").read_text())
+
+    def test_cubicle_limits(self):
+        args = ("start", "--cloud", "cubicle")
+        self.cli(*args, "@scratch", "-", "codex", code=2)
+        self.cli(*args, "--no-login", "owner/project", "a"*40, "codex", code=1)
+        self.cli(*args, "--no-login", "@scratch", "-", "codex", code=1)
+        self.use_tailscale()
+        self.env["VM_POOL_CUBICLE_SNAPSHOT"] = "wrong"
+        self.cli(*args, "--no-login", "@scratch", "-", "codex", code=1)
+        self.assertFalse(self.calls("boxes"))
+        self.assertFalse(self.calls("fork"))
+
     def test_heaven_lifecycle(self):
         (self.home / ".config/boat-pool/config.json").unlink()
         self.cli("init", "--cloud", "heaven")
