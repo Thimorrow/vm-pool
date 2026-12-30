@@ -45,6 +45,7 @@ pub struct Job {
     pub launched: bool = false
     pub cubicle_snapshot: str = ""
     pub anona_template: str = ""
+    pub prized: bool = false
     pub celesto: bool = false
     pub promigence_snapshot: str = ""
     /// Paused once because its running time was nearly used up.

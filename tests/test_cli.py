@@ -206,6 +206,25 @@ class CliTest(unittest.TestCase):
         self.box(job).unlink()
         self.assertEqual(self.cli("close", job["job"])["result"], "already gone")
 
+    def test_prized_deadline(self):
+        self.use_tailscale()
+        self.env["VM_POOL_PRIZED_DRIVER"] = str(HERE / "bin/prized-driver.py")
+        job = self.cli("start", "--cloud", "prized", "--no-login", "@scratch", "-", "codex")["jobs"][0]
+        self.assertTrue(job["sandbox"].startswith("pz_sbx_"))
+        Path(job["checkout"], "file").write_text("prized patch")
+        (self.root / "expiry").write_text(self.ago(minutes=-9))
+        self.assertEqual(self.sweep(), {job["job"]: "paused"})
+        saved = json.loads(self.record(job).read_text())
+        self.assertIn("prized patch", Path(saved["patch"]).read_text())
+        self.assertEqual(saved["phase"], "paused")
+
+    def test_prized_limits(self):
+        self.celesto()
+        self.cli("start", "--cloud", "prized", "@scratch", "-", "codex", code=2)
+        args = ("start", "--cloud", "prized", "--no-login")
+        self.assertIn("scratch", self.cli(*args, "owner/project", "a"*40, "codex", code=1))
+        self.assertIn("VM_POOL_PRIZED_DRIVER", self.cli(*args, "@scratch", "-", "codex", code=1))
+
     def celesto(self):
         (self.home / ".config/boat-pool/config.json").unlink()
         path = self.home / "cloud.env"

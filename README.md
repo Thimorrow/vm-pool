@@ -13,7 +13,7 @@ Both workers fetch the same commit from GitHub. `start` launches T3 Code on each
 
 Already using Boat? Give your coding agent [AGENTS.md](AGENTS.md) and ask it to try one scratch worker, show you the patch and close the worker.
 
-Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md) and [Promigence](docs/promigence.md) workers support login-free scratch jobs over Tailscale.
+Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md), [Prized](docs/prized.md) and [Promigence](docs/promigence.md) workers support login-free scratch jobs over Tailscale.
 
 ## Install
 
@@ -31,7 +31,7 @@ The build produces a checksummed archive with a `boat-pool` compatibility symlin
 
 ## Install the worker
 
-The pool runs the same native Blood program on the controller and on Linux. [Install the Linux build](docs/worker.md) as `~/.local/bin/vm-pool-worker` on each dedicated machine or template before starting jobs. Upgrade older templates first. Python is only used by the offline test suite.
+The pool runs the same native Blood program on the controller and on Linux. [Install the Linux build](docs/worker.md) as `~/.local/bin/vm-pool-worker` on each dedicated machine or template before starting jobs. Upgrade older templates first. Python 3 is required for the Prized controller and offline tests.
 
 ## First run on Heaven
 

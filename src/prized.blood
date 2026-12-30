@@ -1,0 +1,48 @@
+/// Prized and Promigence both use sbx_ IDs. Prefix Prized IDs in local state only.
+namespace vm_pool
+
+pub fn pz_call(action: str, id: str, pool: str, job: str, input: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let script = r##"exec python3 -I "${VM_POOL_PRIZED_DRIVER:?set VM_POOL_PRIZED_DRIVER to docs/prized/driver.py}" "$@""##
+    let result = run(["/bin/sh","-c",script,"prized",action.clone(),id.clone(),pool.clone(),job.clone(),"$seconds"],seconds+75,.Some(input.clone()))?
+    if !succeeded(result) {
+        let detail = result.stderr.trim().clone()
+        fail Fault {message:"Prized $action failed: $detail"}
+    }
+    parse(result.stdout,"Prized")?
+}
+
+pub fn pz_state(job: Job, config: Config) -> (str,str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong Prized pool"} }
+    let id = need(job.sandbox,"Prized sandbox")?
+    let info = pz_call("state",id,job.pool,job.job,"",60)?
+    if true_at(info,"gone") { fail Fault {message:"Prized sandbox $id is gone",gone:true} }
+    (text_at(info,"state") ?? "unknown",text_at(info,"until") ?? "")
+}
+
+/// Recovery must never create a new paid sandbox, even during close.
+pub fn pz_find(mut job: Job) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = pz_call("find","",job.pool,job.job,"",60)?
+    let id = text_at(info,"id") ?? ""
+    if id.is_empty() { return false }
+    if !id.starts_with("pz_sbx_") || !is_name(id,"_") { fail Fault {message:"invalid Prized ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+    true
+}
+
+pub fn pz_create(mut job: Job) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = pz_call("create","",job.pool,job.job,"",60)?
+    let id = text_at(info,"id") ?? ""
+    if !id.starts_with("pz_sbx_") || !is_name(id,"_") { fail Fault {message:"invalid Prized ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+}
+
+pub fn pz_action(job: Job, config: Config, action: str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong Prized pool"} }
+    let _ = pz_call(action,need(job.sandbox,"Prized sandbox")?,job.pool,job.job,"",120)?
+}
+
+pub fn pz_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    if !true_at(pz_call("detach",id,"","",command,60)?,"started") { fail Fault {message:"Prized process did not start"} }
+}

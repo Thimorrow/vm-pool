@@ -89,6 +89,12 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
         if succeeded(out) { return .Ok(out.stdout) }
         return .Err(out.stdout)
     }
+    if sandbox.starts_with("pz_sbx_") {
+        let reply = pz_call("exec",sandbox,"","",command,seconds)?
+        let output = text_at(reply,"stdout") ?? ""
+        if true_at(reply,"ok") { return .Ok(output) }
+        return .Err(output)
+    }
     if ce_id(sandbox) { return ce_remote(sandbox, command, seconds)? }
     if pr_id(sandbox) {
         let out = run(["promigence","exec","--sandbox",sandbox.clone(),"--timeout","${seconds}s","--max-output","32m","--no-stream","--","bash","-c","cd; $command"],seconds+90,.None)?

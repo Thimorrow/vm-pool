@@ -98,7 +98,7 @@ priv fn check_limits(count: u64, config: Config) needs { std.sys.Process } fails
 }
 
 /// Clouds that take only login-free scratch jobs over Tailscale.
-pub fn login_free(cloud: str) -> bool { cloud == "cubicle" || cloud == "anona" || cloud == "celesto" || cloud == "promigence" }
+pub fn login_free(cloud: str) -> bool { cloud == "cubicle" || cloud == "anona" || cloud == "prized" || cloud == "celesto" || cloud == "promigence" }
 
 pub fn is_stopped(state: str) -> bool { state == "stopped" || state == "archived" }
 pub fn is_running(state: str) -> bool { state == "ready" || state == "idle" || state == "running" }
@@ -115,6 +115,7 @@ pub fn owned_until(job: Job, config: Config) -> (str, str) needs { std.sys.Clock
     if !job.heaven_project.is_empty() { return (heaven_state(job, config)?, "") }
     if !job.cubicle_snapshot.is_empty() { return (cb_state(job, config)?, "") }
     if !job.anona_template.is_empty() { return (an_state(job, config)?, "") }
+    if job.prized { return pz_state(job, config)? }
     if job.celesto { return (ce_state(job, config)?, "") }
     if !job.promigence_snapshot.is_empty() { return pr_state(job, config)? }
     if job.instabox { return (ib_state(job, config)?, "") }
@@ -188,6 +189,13 @@ priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
             an_action(job, config, "resume")?
             return
         }
+        if job.prized {
+            check_slots(1, job.job)?
+            job.phase = "resuming"
+            job.save()?
+            pz_action(job, config, "resume")?
+            return
+        }
         if job.celesto {
             check_slots(1, job.job)?
             job.phase = "resuming"
@@ -235,6 +243,7 @@ priv fn find_sandbox(mut job: Job, config: Config) -> bool
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
     if !job.cubicle_snapshot.is_empty() { return cb_find(mut job, config)? }
     if !job.anona_template.is_empty() { return an_find(mut job, config)? }
+    if job.prized { return pz_find(mut job)? }
     if job.celesto { return ce_find(mut job)? }
     if !job.promigence_snapshot.is_empty() { return pr_find(mut job, config)? }
     let found = if !job.heaven_project.is_empty() {
@@ -532,6 +541,7 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
     wake(mut job, config)?
     usable(job, config, true)?
     let sandbox = need(job.sandbox, "sandbox")?
+    if job.prized { let _ = pz_call("prepare",sandbox,job.pool,job.job,"",300)? }
     if job.celesto { ce_prepare(sandbox)? }
     if job.instabox {
         let login = if job.provider == "codex" { "codex login status" }
@@ -574,6 +584,8 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
             cb_detach(sandbox, launch)?
         } else if !job.anona_template.is_empty() {
             an_detach(sandbox, launch)?
+        } else if job.prized {
+            pz_detach(sandbox, launch)?
         } else if job.celesto {
             ce_detach(sandbox, launch)?
         } else if !job.promigence_snapshot.is_empty() {
@@ -589,7 +601,7 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
     // open before the identity endpoint is ready. Keep requiring the same ID.
     let identity_limit = deadline(15)
     while state != "running" {
-        if state == "foreign" && ((job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.celesto && job.promigence_snapshot.is_empty()) || job.phase != "resuming"
+        if state == "foreign" && ((job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.prized && !job.celesto && job.promigence_snapshot.is_empty()) || job.phase != "resuming"
             || job.environment.is_none() || std.sys.Clock.now() > identity_limit) {
             fail Fault { message: "another process uses port $REMOTE_PORT on the worker" }
         }
@@ -716,7 +728,7 @@ pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started ne
     if cloud == "instabox" {
         if repo != "@scratch" { fail Fault { message: "dedicated InstaBox workers accept trusted scratch jobs only" } }
     } else if cloud == "boat" {
-        if config.template == "promigence-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
+        if config.template == "promigence-only" || config.template == "prized-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
         check_environment(environment_for(repo, config))?
     }
     if config.tailscale is .Some(path) { check_tailnet(path)? }
@@ -767,6 +779,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
     check_slots(providers.len(), "")?
     let cubicle_snapshot = if cloud == "cubicle" { cb_plan()? } else { "" }
     let anona_template = if cloud == "anona" { an_plan()? } else { "" }
+    if cloud == "prized" { let _ = pz_call("plan","","","","",60)? }
     if cloud == "celesto" { ce_plan()? }
     let promigence_snapshot = if cloud == "promigence" { pr_plan()? } else { "" }
     let fixed = cloud == "instabox"
@@ -788,7 +801,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
             linked: .None, active: now, tailscale: config.tailscale.is_some(), instabox: fixed,
-            cubicle_snapshot: cubicle_snapshot.clone(), anona_template: anona_template.clone(), celesto: cloud == "celesto", promigence_snapshot: promigence_snapshot.clone(),
+            cubicle_snapshot: cubicle_snapshot.clone(), anona_template: anona_template.clone(), prized: cloud == "prized", celesto: cloud == "celesto", promigence_snapshot: promigence_snapshot.clone(),
             heaven_project: project.clone(), heaven_source: source.clone(),
         }
         if fixed {
@@ -804,6 +817,8 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             try cb_create(mut job, config)
         } else if cloud == "anona" {
             try an_create(mut job, config)
+        } else if cloud == "prized" {
+            try pz_create(mut job)
         } else if cloud == "celesto" {
             try ce_create(mut job)
         } else if cloud == "promigence" {
@@ -993,7 +1008,7 @@ priv fn check_closable(job: Job, config: Config)
 pub fn park(mut job: Job, config: Config) needs { Machine } fails { Fault } {
     disconnect(mut job)?
     leave_tailnet(job)?
-    if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if !job.anona_template.is_empty() { an_action(job, config, "pause")? } else if job.celesto { ce_action(job, config, "stop")? } else if !job.promigence_snapshot.is_empty() { pr_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
+    if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if !job.anona_template.is_empty() { an_action(job, config, "pause")? } else if job.prized { pz_action(job, config, "pause")? } else if job.celesto { ce_action(job, config, "stop")? } else if !job.promigence_snapshot.is_empty() { pr_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
     job.phase = "paused"
     job.save()?
 }
@@ -1004,7 +1019,7 @@ pub fn pause_worker(name: str) -> Job needs { Machine } fails { Fault } {
     let guard = job_lock(name, true)?
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
-    if job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.celesto && job.promigence_snapshot.is_empty() && !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause works on every cloud except Boat" } }
+    if job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.prized && !job.celesto && job.promigence_snapshot.is_empty() && !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause works on every cloud except Boat" } }
     usable(job, config, false)?
     if job.launched {
         require_idle(job)?
@@ -1072,6 +1087,8 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
             cb_action(job, config, "delete")?
         } else if !job.anona_template.is_empty() {
             an_action(job, config, "delete")?
+        } else if job.prized {
+            pz_action(job, config, "delete")?
         } else if job.celesto {
             ce_action(job, config, "delete")?
         } else if !job.promigence_snapshot.is_empty() {
