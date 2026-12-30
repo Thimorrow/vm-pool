@@ -8,7 +8,9 @@ socket.getfqdn = lambda *_: "localhost"
 
 root = Path(os.environ["FAKE_ROOT"])
 args = sys.argv[1:]
-assert [args.pop(0), args.pop(0)] == ["--json", "--no-update"]
+ib = Path(sys.argv[0]).name == "instabox"
+if not ib:
+    assert [args.pop(0), args.pop(0)] == ["--json", "--no-update"]
 cmd = args.pop(0)
 with (root / "calls").open("a") as f:
     f.write(json.dumps([cmd, *args]) + "\n")
@@ -22,6 +24,30 @@ def box(name):
 def save(name, value): (root / name / "box.json").write_text(json.dumps(value))
 def option(name): return args[args.index(name) + 1]
 def labels(): return dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label")
+
+if ib:
+    if cmd != "port-forward":
+        assert args.pop(0) == "--json"
+    def machine(name):
+        b = box(name)
+        return {**b, "state": {"ready": "running", "archived": "suspended"}[b["state"]]}
+    if cmd == "ls": out([machine(p.parent.name) for p in root.glob("m_*/box.json")])
+    if cmd == "usage": out({"cost": {"creditRemainingUSD": 2}})
+    if cmd == "get": out(machine(args[0]))
+    if cmd == "resume": assert args[1:] == ["--no-vault"]
+    elif cmd == "suspend":
+        save(args[0], {**box(args[0]), "state": "archived"})
+        out({})
+    elif cmd == "port-forward":
+        cmd = "forward"
+        local, remote = args[1].split(":")
+        args = [args[0], "--bind", "127.0.0.1", "--local", local, "--remote", remote]
+    elif cmd == "exec":
+        assert args[-2] == "--"
+        if args[-1].startswith("codex login status"):
+            out({"exitCode": int((root / "signed-out").exists()), "stdout": ""})
+        args = (["--detach"] if "--background" in args else []) + [args[0], args[-1]]
+    else: raise AssertionError(cmd)
 
 if cmd == "env":
     assert args == ["list"]

@@ -1,5 +1,5 @@
-/// Runs `boat-pool sweep` every minute with launchd or systemd.
-namespace boat_pool
+/// Runs `vm-pool sweep` every minute with launchd or systemd.
+namespace vm_pool
 
 priv const LABEL: str = "boat-pool.sweep"
 
@@ -61,8 +61,8 @@ pub fn service(install: bool) -> Service needs { Machine } fails { Fault } {
     let root = state_dir()?
     let log = "$root/sweep.log"
     // A wrapper script that sets up the environment can name itself here.
-    let program = std.sys.Env.var("BOAT_POOL_PROGRAM") ?? self_path()?
-    if !program.starts_with("/") { fail Fault { message: "BOAT_POOL_PROGRAM must be an absolute path" } }
+    let program = std.sys.Env.var("VM_POOL_PROGRAM") ?? (std.sys.Env.var("BOAT_POOL_PROGRAM") ?? self_path()?)
+    if !program.starts_with("/") { fail Fault { message: "VM_POOL_PROGRAM must be an absolute path" } }
     let mac = run(["uname", "-s"], 10, .None)?.stdout.trim() == "Darwin"
     let dir = if mac { "$home/Library/LaunchAgents" } else {
         let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
@@ -92,9 +92,9 @@ pub fn service(install: bool) -> Service needs { Machine } fails { Fault } {
         }
         let out = unit(log)
         write_private("$dir/$LABEL.service",
-            "[Unit]\nDescription=Pause idle boat-pool workers\n\n[Service]\nType=oneshot\n${vars}ExecStart=\"$command\" sweep\nStandardOutput=append:$out\nStandardError=append:$out\n")?
+            "[Unit]\nDescription=Pause idle vm-pool workers\n\n[Service]\nType=oneshot\n${vars}ExecStart=\"$command\" sweep\nStandardOutput=append:$out\nStandardError=append:$out\n")?
         write_private(file,
-            "[Unit]\nDescription=Pause idle boat-pool workers\n\n[Timer]\nOnActiveSec=5\nOnUnitInactiveSec=60\n\n[Install]\nWantedBy=timers.target\n")?
+            "[Unit]\nDescription=Pause idle vm-pool workers\n\n[Timer]\nOnActiveSec=5\nOnUnitInactiveSec=60\n\n[Install]\nWantedBy=timers.target\n")?
         must(["systemctl", "--user", "daemon-reload"])?
         must(["systemctl", "--user", "enable", "--now", "$LABEL.timer"])?
     } else {

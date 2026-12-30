@@ -1,5 +1,5 @@
 /// Optional connection through Tailscale. The OAuth credentials never leave this machine.
-namespace boat_pool
+namespace vm_pool
 
 priv struct Tailnet { id: str, secret: str, tailnet: str, tag: str }
 

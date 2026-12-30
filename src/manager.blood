@@ -1,5 +1,5 @@
 /// Worker lifecycle: fork, connect, collect and close.
-namespace boat_pool
+namespace vm_pool
 
 pub const PROVIDERS: str = "codex, claudeAgent, antigravity"
 pub const TTL: u64 = 7200
@@ -108,6 +108,7 @@ pub fn owned(job: Job, config: Config) -> str needs { std.sys.Process } fails { 
 /// Like `owned`, and also returns when Boat stops the sandbox by itself, or "".
 pub fn owned_until(job: Job, config: Config) -> (str, str) needs { std.sys.Process } fails { Fault } {
     let id = need(job.sandbox, "sandbox")?
+    if job.instabox { return (ib_state(job, config)?, "") }
     let info = boat(["info", id.clone()], 120)?
     let ours = false
     let state = "unknown"
@@ -136,7 +137,7 @@ priv fn usable(job: Job, config: Config, wait: bool) needs { std.sys.Clock, std.
         let pending = !is_stopped(state) && !"archiving stopping error deleted unknown".split(" ").contains(state.clone())
         if !wait || !pending || std.sys.Clock.now() > limit {
             let id = need(job.sandbox, "sandbox")?
-            let hint = if is_stopped(state) { "; run: boat-pool reconnect ${job.job}" } else { "" }
+            let hint = if is_stopped(state) { "; run: vm-pool reconnect ${job.job}" } else { "" }
             fail Fault { message: "sandbox $id is $state$hint" }
         }
         sleep_ms(3000)
@@ -147,10 +148,24 @@ priv fn usable(job: Job, config: Config, wait: bool) needs { std.sys.Clock, std.
 priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
     let limit = deadline(READY_SECONDS)
     while "archiving stopping".split(" ").contains(owned(job, config)?) && std.sys.Clock.now() < limit { sleep_ms(3000) }
-    if !is_stopped(owned(job, config)?) { return }
+    let state = owned(job, config)?
+    if job.instabox && job.phase == "reserved" && state != "archived" {
+        fail Fault { message: "the reserved machine was resumed outside the pool" }
+    }
+    if !is_stopped(state) { return }
     {
         let guard = pool_lock()?
         defer std.sys.Fs.close_quiet(move guard)
+        if job.instabox {
+            check_slots(1, job.job)?
+            ib_credit(1)?
+            if ib_state(job, config)? != "archived" { fail Fault { message: "expected a suspended machine" } }
+            job.phase = "resuming"
+            job.save()?
+            ib(["resume", need(job.sandbox, "sandbox")?, "--no-vault"])?
+            return
+        }
+        check_slots(1, job.job)?
         check_limits(1, config)?
         boat(["resume", need(job.sandbox, "sandbox")?, "--ttl", "$TTL", "--no-wait"], 300)?
     }
@@ -191,6 +206,9 @@ priv fn find_sandbox(mut job: Job, config: Config) -> bool
 
 priv fn tunnel_args(job: Job) -> Vec<str> {
     let port = job.port ?? 0
+    if job.instabox {
+        return ["instabox", "port-forward", job.sandbox.clone() ?? "", "$port:$REMOTE_PORT"]
+    }
     ["boat", "--json", "--no-update", "forward", job.sandbox.clone() ?? "", "--bind", "127.0.0.1",
         "--local", "$port", "--remote", "$REMOTE_PORT"]
 }
@@ -201,6 +219,12 @@ priv fn tunnel_alive(job: Job) -> bool needs { std.sys.Process } fails { Fault }
     if pid < 2 || job.port.is_none() || job.sandbox.is_none() { return false }
     let shown = run(["ps", "-ww", "-o", "args=", "-p", "$pid"], 10, .None)?
     let args = tunnel_args(job)
+    if job.instabox {
+        let id = job.sandbox.clone() ?? ""
+        let port = job.port ?? 0
+        let words = shown.stdout.trim().split(" ")
+        if words.contains("$id@ssh.instabox.sh") && words.contains("127.0.0.1:$port:localhost:$REMOTE_PORT") { return true }
+    }
     shown.stdout.trim().ends_with(std.text.join(args[1..args.len()].to_vec(), " "))
 }
 
@@ -443,6 +467,13 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
     wake(mut job, config)?
     usable(job, config, true)?
     let sandbox = need(job.sandbox, "sandbox")?
+    if job.instabox {
+        let login = if job.provider == "codex" { "codex login status" }
+            else if job.provider == "claudeAgent" { "claude auth status" } else { "~/.local/bin/agy login --status" }
+        if remote(sandbox, "$login >/dev/null 2>&1", 60)? is .Err(_) {
+            fail Fault { message: "sign in on $sandbox with the provider CLI, then reconnect" }
+        }
+    }
     if job.checkout.is_none() {
         let params = CheckoutParams { job: job.job.clone(), name: "scratch", origin: .None, sha: .None, provider: job.provider.clone() }
         if job.repo != "@scratch" {
@@ -468,8 +499,12 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         let path = quote(need(job.checkout, "checkout")?)
         let home = need(job.remote_state, "remote state")?
         let pid_file = quote("$home/t3.pid")
-        boat(["exec", "--detach", sandbox.clone(),
-            "cd $path && echo $$$$ > $pid_file && exec ~/.local/bin/t3 --host 127.0.0.1 --port $REMOTE_PORT --no-browser --auto-bootstrap-project-from-cwd"], 120)?
+        let launch = "cd $path && echo $$$$ > $pid_file && exec ~/.local/bin/t3 --host 127.0.0.1 --port $REMOTE_PORT --no-browser --auto-bootstrap-project-from-cwd"
+        if job.instabox {
+            ib(["exec", sandbox.clone(), "--background", "--", launch])?
+        } else {
+            boat(["exec", "--detach", sandbox.clone(), launch], 120)?
+        }
     }
     let limit = deadline(SERVER_SECONDS)
     while state != "running" {
@@ -565,12 +600,25 @@ priv fn fork_job(mut job: Job, config: Config)
     job.save()?
 }
 
-pub fn start(repo: str, sha: str, providers: Vec<str>) -> Started needs { Machine } fails { Fault } {
+priv fn check_slots(count: u64, exclude: str) needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let total = count
+    for j in all_jobs()? {
+        if j.job != exclude && j.phase != "closed" && j.phase != "paused" { total += 1 }
+    }
+    if total > MAX_WORKERS { fail Fault { message: "a pool can have at most $MAX_WORKERS running workers" } }
+}
+
+pub fn start(repo: str, sha: str, providers: Vec<str>, fixed: bool) -> Started needs { Machine } fails { Fault } {
     check_target(repo, sha, providers)?
     let config = load_config()?
-    check_environment(environment_for(repo, config))?
-    if config.tailscale is .Some(path) { check_tailnet(path)? }
-    let forks = fork_all(repo, sha, providers, config)?
+    if fixed {
+        if repo != "@scratch" { fail Fault { message: "dedicated InstaBox workers accept trusted scratch jobs only" } }
+    } else {
+        if config.template == "instabox-only" { fail Fault { message: "use start --cloud instabox or configure Boat" } }
+        check_environment(environment_for(repo, config))?
+        if config.tailscale is .Some(path) { check_tailnet(path)? }
+    }
+    let forks = fork_all(repo, sha, providers, config, fixed)?
     // One process per worker connects them at the same time, each under the lock of its job.
     let program = self_path()?
     let children: Vec<std.sys.IoChild> = []
@@ -602,7 +650,7 @@ pub fn self_path() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
     let name = ""
     if std.sys.Env.arg0_bytes() is .Some(raw) { name = raw.to_str() ?? "" }
     let found: Option<str> = if name.contains("/") { .Some(name.clone()) } else { std.sys.which(name, .BinaryOnly) }
-    let .Some(path) = found else { fail Fault { message: "cannot find the boat-pool executable" } }
+    let .Some(path) = found else { fail Fault { message: "cannot find the vm-pool executable" } }
     if path.starts_with("/") { return path.clone() }
     let here = run(["pwd", "-P"], 10, .None)?.stdout.trim().clone()
     std.path.join(here, path)
@@ -610,13 +658,15 @@ pub fn self_path() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
 
 priv struct Forks { jobs: Vec<Job>, batch_error: Option<str> }
 
-priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config) -> Forks needs { Machine } fails { Fault } {
+priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, fixed: bool) -> Forks needs { Machine } fails { Fault } {
     let guard = pool_lock()?
     defer std.sys.Fs.close_quiet(move guard)
     let jobs: Vec<Job> = []
+    check_slots(providers.len(), "")?
+    let machines: Vec<str> = if fixed { ib_plan(config, providers)? } else { [] }
     let batch_error: Option<str> = .None
     for i in 0..providers.len() {
-        let limited: Result<(), Fault> = try check_limits(providers.len() - i, config)
+        let limited: Result<(), Fault> = if fixed { .Ok(()) } else { try check_limits(providers.len() - i, config) }
         if limited is .Err(problem) {
             if jobs.is_empty() { fail Fault { message: problem.message.clone() } }
             batch_error = .Some(problem.message.clone())
@@ -629,7 +679,14 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config) -> Fo
             sha: sha.clone(), created: now.clone(), phase: "forking", error: .None, sandbox: .None, checkout: .None,
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
-            linked: .None, active: now, tailscale: config.tailscale.is_some(),
+            linked: .None, active: now, tailscale: !fixed && config.tailscale.is_some(), instabox: fixed,
+        }
+        if fixed {
+            job.sandbox = .Some(machines[i].clone())
+            job.phase = "reserved"
+            job.save()?
+            jobs.push(move job)
+            continue
         }
         // Saved before the fork, so that a lost reply can be recovered by label.
         job.save()?
@@ -673,6 +730,7 @@ pub fn reconnect(name: str) -> Job needs { Machine } fails { Fault } {
     let guard = job_lock(name, true)?
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
+    if job.phase == "releasing" { fail Fault { message: "retry close to finish releasing the worker" } }
     connect_recorded(mut job, config)?
     job
 }
@@ -787,10 +845,10 @@ priv fn check_closable(job: Job, config: Config)
     }
     usable(job, config, false)?
     let (.Some(digest), .Some(path)) = (job.patch_sha256.clone(), job.patch.clone()) else {
-        fail Fault { message: "no patch collected; run: boat-pool collect ${job.job}" }
+        fail Fault { message: "no patch collected; run: vm-pool collect ${job.job}" }
     }
     if job.collected.is_none() {
-        fail Fault { message: "the latest patch was stored automatically; review it with: boat-pool collect ${job.job}" }
+        fail Fault { message: "the latest patch was stored automatically; review it with: vm-pool collect ${job.job}" }
     }
     let stored = std.sys.Fs.read(path) catch { _ => fail Fault { message: "cannot read the collected patch" } }
     if std.enc.hex_32(std.crypto.sha256(stored)) != digest {
@@ -803,12 +861,49 @@ priv fn check_closable(job: Job, config: Config)
     require_idle(job)?
 }
 
+pub fn pause_instabox(name: str) -> Job needs { Machine } fails { Fault } {
+    let config = load_config()?
+    open_job(name)?
+    let guard = job_lock(name, true)?
+    defer std.sys.Fs.close_quiet(move guard)
+    let job = open_job(name)?
+    if !job.instabox { fail Fault { message: "pause requires an InstaBox worker" } }
+    usable(job, config, false)?
+    if job.launched {
+        require_idle(job)?
+        store_patch(mut job)?
+        require_idle(job)?
+    }
+    disconnect(mut job)?
+    ib_pause(job, config)?
+    job.phase = "paused"
+    job.save()?
+    job
+}
+
 pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
     let config = load_config()?
     open_job(name)?
     let guard = job_lock(name, true)?
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
+    if job.instabox {
+        if job.phase != "releasing" {
+            check_closable(job, config)?
+            disconnect(mut job)?
+            check_closable(job, config)?
+            if job.launched {
+                worker(need(job.sandbox, "sandbox")?, "retire", std.json.encode(JobParams { job: name.clone() }), 60)?
+            }
+            job.phase = "releasing"
+            job.save()?
+        }
+        ib_pause(job, config)?
+        job.phase = "closed"
+        job.error = .None
+        job.save()?
+        return Closed { job: name.clone(), sandbox: job.sandbox.clone(), result: "released", patch: job.patch.clone() }
+    }
     let result = "deleted"
     if job.sandbox.is_none() && !find_sandbox(mut job, config)? {
         result = "never created"
@@ -828,7 +923,7 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
             owned(job, config)?
         } catch {
             Fault { message, .. } => {
-                fail Fault { message: "$message (unlinked, not deleted; run: boat-pool reconnect $name)" }
+                fail Fault { message: "$message (unlinked, not deleted; run: vm-pool reconnect $name)" }
             },
         }
         // An ephemeral node also disappears by itself, only later.

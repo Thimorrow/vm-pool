@@ -1,6 +1,6 @@
 """The built executable, with offline stand-ins for boat and t3 and with real git.
 
-BOAT_POOL_BIN selects the executable; the default is build/boat-pool.
+VM_POOL_BIN selects the executable; the default is build/vm-pool.
 """
 
 import datetime
@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BINARY = Path(os.environ.get("BOAT_POOL_BIN", HERE.parent / "build/boat-pool")).resolve()
+BINARY = Path(os.environ.get("VM_POOL_BIN") or os.environ.get("BOAT_POOL_BIN") or HERE.parent / "build/vm-pool").resolve()
 
 
 class CliTest(unittest.TestCase):
@@ -28,7 +28,7 @@ class CliTest(unittest.TestCase):
         self.home = Path(tmp.name, "home")
         self.root.mkdir()
         self.home.mkdir()
-        self.env = {"PATH": f"{HERE / 'bin'}:{os.environ['PATH']}", "HOME": str(self.home),
+        self.env = {"PATH": f"{HERE / 'bin'}:{Path(sys.executable).parent}:{os.environ['PATH']}", "HOME": str(self.home),
                     "FAKE_ROOT": str(self.root), "GIT_CONFIG_NOSYSTEM": "1"}
         self.addCleanup(self.stop_processes)
         # A due template check would otherwise be part of every sweep.
@@ -109,6 +109,61 @@ class CliTest(unittest.TestCase):
 
     def scratch(self):
         return self.cli("start", "@scratch", "-", "codex")["jobs"][0]
+
+    def fixed_machine(self):
+        pool = json.loads((self.home / ".config/boat-pool/config.json").read_text())["pool"]
+        folder = self.root / "m_fixed"
+        (folder / ".local/bin").mkdir(parents=True)
+        (folder / ".local/bin/t3").symlink_to(HERE / "bin/worker-t3")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        (folder / "box.json").write_text(json.dumps(dict(id="m_fixed", port=port, state="archived",
+            vault=False, metadata={"vm-pool": pool, "provider": "codex"})))
+
+    def test_instabox_lease(self):
+        self.fixed_machine()
+        start = ("start", "--cloud", "instabox", "@scratch", "-", "codex")
+        self.cli(*start, "codex", code=1)
+        self.assertFalse(self.calls("resume"))
+        job = self.cli(*start)["jobs"][0]
+        self.assertFalse(self.cli("instabox-workers")[0]["available"])
+        (Path(job["checkout"]) / "work").write_text("first")
+        self.cli("pause", job["job"])
+        self.cli(*start, code=1)
+        self.cli("reconnect", job["job"])
+        self.cli("close", job["job"], code=1)
+        self.cli("collect", job["job"])
+        self.assertEqual(self.cli("close", job["job"])["result"], "released")
+        self.assertTrue(self.cli("instabox-workers")[0]["available"])
+        second = self.cli(*start)["jobs"][0]
+        self.assertNotEqual(job["job"], second["job"])
+        self.assertEqual(job["sandbox"], second["sandbox"])
+        self.assertFalse((Path(second["checkout"]) / "work").exists())
+        self.assertFalse(self.calls("delete"))
+
+    def test_instabox_standalone_and_expired_login(self):
+        (self.home / ".config/boat-pool/config.json").unlink()
+        self.cli("init", "--cloud", "instabox")
+        self.cli("maintain", code=1)
+        self.assertFalse(self.calls("info"))
+        self.fixed_machine()
+        (self.root / "signed-out").touch()
+        result = self.cli("start", "--cloud", "instabox", "@scratch", "-", "codex", code=1)
+        job = result["jobs"][0]
+        self.assertIn("sign in", job["error"])
+        self.assertFalse(self.cli("instabox-workers")[0]["available"])
+        self.cli("close", job["job"])
+        self.assertTrue(self.cli("instabox-workers")[0]["available"])
+        self.assertFalse(self.calls("fork"))
+
+    def test_instabox_refuses_untrusted_targets(self):
+        self.fixed_machine()
+        self.cli("start", "--cloud", "instabox", "owner/project", "a"*40, "codex", code=1)
+        self.edit(self.root / "m_fixed/box.json", vault=True)
+        self.assertEqual(self.cli("instabox-workers"), [])
+        self.cli("start", "--cloud", "instabox", "@scratch", "-", "codex", code=1)
+        self.assertFalse(self.calls("resume"))
 
     def test_life_cycle(self):
         jobs = self.cli("start", "@scratch", "-", "codex", "claudeAgent")["jobs"]

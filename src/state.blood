@@ -1,5 +1,5 @@
 /// Private local configuration and job records.
-namespace boat_pool
+namespace vm_pool
 
 /// An expected failure with a message for the user.
 @derive(Eq)
@@ -43,6 +43,7 @@ pub struct Job {
     pub remote_state: Option<str>
     /// T3 may have run on the worker, so it can hold agent work.
     pub launched: bool = false
+    pub instabox: bool = false
     pub port: Option<u64>
     pub tunnel_pid: Option<u64>
     /// A link to our own address was requested, so an entry with it is ours.
@@ -203,7 +204,7 @@ pub fn init_config(template: str, environment: str, access: str, tailscale: Opti
 pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { Fault } {
     let dir = config_dir()?
     if !exists("$dir/config.json")? {
-        fail Fault { message: "not configured; run: boat-pool init --template BOX --environment NAME" }
+        fail Fault { message: "not configured; run: vm-pool init --template BOX --environment NAME" }
     }
     let config = read_json<Config>("$dir/config.json")?
     if config.template.is_empty() || config.environment.is_empty() || config.pool.is_empty() {
@@ -255,7 +256,7 @@ pub fn lock(path: str, wait: bool) -> std.os.Fd needs { std.sys.Fs } fails { Fau
         fd
     } catch {
         std.sys.IoError { path: _, kind } => {
-            if kind is .WouldBlock { fail Fault { message: "another boat-pool command is using this job" } }
+            if kind is .WouldBlock { fail Fault { message: "another vm-pool command is using this job" } }
             fail Fault { message: "cannot lock $path: $kind" }
         },
     }

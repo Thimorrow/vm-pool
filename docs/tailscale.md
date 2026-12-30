@@ -35,13 +35,13 @@ tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin
 ## 3. Turn it on
 
 ```sh
-boat-pool init --force --template "$TEMPLATE" --environment pool-workers --tailscale "$HOME/.config/boat-pool/tailscale.env"
+vm-pool init --force --template "$TEMPLATE" --environment pool-workers --tailscale "$HOME/.config/boat-pool/tailscale.env"
 ```
 
 New workers now use Tailscale. Existing jobs keep the connection they started with. To go back, close all Tailscale jobs first, then run the command without `--tailscale`. Until then, `reconnect` needs the credentials file.
 
 ## What reaches the worker
 
-The OAuth credentials stay on your machine. For each worker, boat-pool requests a key that works once and expires after five minutes. The worker reads it from a file that is deleted right after sign-in. The node is ephemeral and keeps its state in memory, so it leaves the tailnet when the worker is closed or paused. Tailscale runs in user space and forwards only port 3773.
+The OAuth credentials stay on your machine. For each worker, vm-pool requests a key that works once and expires after five minutes. The worker reads it from a file that is deleted right after sign-in. The node is ephemeral and keeps its state in memory, so it leaves the tailnet when the worker is closed or paused. Tailscale runs in user space and forwards only port 3773.
 
-Workers need the x86-64 build of Tailscale 1.106.6. boat-pool downloads it and checks its SHA-256. To save that step on every start, keep the binaries in your template under `~/.local/boat-ts`, together with a `binaries.sha256` file made by `sha256sum tailscale tailscaled`. Do not sign in on the template.
+Workers need the x86-64 build of Tailscale 1.106.6. vm-pool downloads it and checks its SHA-256. To save that step on every start, keep the binaries in your template under `~/.local/boat-ts`, together with a `binaries.sha256` file made by `sha256sum tailscale tailscaled`. Do not sign in on the template.

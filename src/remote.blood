@@ -1,5 +1,5 @@
 /// Calls to the local `boat` and `t3` commands, and to the worker through `boat exec`.
-namespace boat_pool
+namespace vm_pool
 
 /// Runs a program with an exact argument list. `input` is written to its stdin.
 pub fn run(args: Vec<str>, seconds: u64, input: Option<str>) -> std.sys.Output
@@ -79,7 +79,12 @@ pub fn quote(text: str) -> str {
 /// Failures never contain stdout, because it can hold a credential.
 pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
     needs { std.sys.Process } fails { Fault } {
-    let output = run(["boat", "--json", "--no-update", "exec", "--timeout", "$seconds", sandbox.clone(), command.clone()],
+    let args: Vec<str> = if sandbox.starts_with("m_") {
+        ["instabox", "exec", "--json", sandbox.clone(), "--timeout", "$seconds", "--", command.clone()]
+    } else {
+        ["boat", "--json", "--no-update", "exec", "--timeout", "$seconds", sandbox.clone(), command.clone()]
+    }
+    let output = run(args,
         seconds + 90, .None)?
     let value = parse(output.stdout, "boat exec")?
     if text_at(value, "event") == .Some("error") {
@@ -87,7 +92,7 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
         fail Fault { message: "boat exec failed: $detail" }
     }
     let .Some(stdout) = text_at(value, "stdout") else { fail Fault { message: "boat exec returned no stdout" } }
-    if true_at(value, "timedOut") || true_at(value, "stdoutTruncated") {
+    if true_at(value, "truncated") || true_at(value, "timedOut") || true_at(value, "stdoutTruncated") {
         fail Fault { message: "remote command timed out or its output is incomplete" }
     }
     if succeeded(output) && count_at(value, "exitCode") == .Some(0) { .Ok(stdout) } else { .Err(stdout) }

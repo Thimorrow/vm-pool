@@ -1,5 +1,5 @@
 /// The program that runs on a worker, sent as source text to `python3 -I -c`.
-namespace boat_pool
+namespace vm_pool
 
 pub const WORKER_SCRIPT: str = r##""""Runs on the worker, sent as source text to `python3 -I -c`.
 
@@ -319,6 +319,30 @@ def tailscale_logout():
     return {}
 
 
+def retire(job):
+    """Stop only this job's T3 server. Keep the checkout and all agent logins."""
+    import signal
+    state = job_state(job)
+    pid = int((state / "t3.pid").read_text())
+    path = Path.home() / "boat-pool" / job / "scratch"
+    if pid < 2 or os.readlink(f"/proc/{pid}/cwd") != os.path.realpath(path):
+        raise WorkerError("T3 process no longer belongs to this job")
+    os.kill(pid, signal.SIGTERM)
+    for _ in range(100):
+        try:
+            if not os.readlink(f"/proc/{pid}/cwd"):
+                break
+        except (FileNotFoundError, ProcessLookupError):
+            break
+        time.sleep(0.1)
+    else:
+        raise WorkerError("T3 did not exit")
+    data = Path.home() / ".t3/userdata"
+    if data.exists():
+        data.rename(state / "userdata")
+    return {}
+
+
 def template_check():
     home = Path.home()
     if not os.access(home / ".local/bin/t3", os.X_OK):
@@ -329,7 +353,7 @@ def template_check():
 
 
 COMMANDS = {f.__name__: f for f in (checkout, probe, activity, patch, read, tailscale_install, tailscale_signed_in,
-                                    tailscale_up, tailscale_serve, tailscale_logout, template_check)}
+                                    tailscale_up, tailscale_serve, tailscale_logout, retire, template_check)}
 
 
 def main():

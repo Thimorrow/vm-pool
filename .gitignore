@@ -10,4 +10,5 @@ dist/
 .pytest_cache/
 .ruff_cache/
 .blood/
+/vm-pool
 /boat-pool

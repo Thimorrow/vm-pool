@@ -46,7 +46,7 @@ boat env set pool-workers --safe-for-third-parties false --agents-credentials tr
 
 Check the effective settings with `boat env list`. `start` refuses an environment that passes secrets or Boat credentials, or adds repositories. A worker with Boat credentials could control your other sandboxes.
 
-For `antigravity`, boat-pool enables the provider in T3. If the template holds an Antigravity CLI sign-in, workers reuse it. Such a template contains a credential, so never share it or its forks.
+For `antigravity`, vm-pool enables the provider in T3. If the template holds an Antigravity CLI sign-in, workers reuse it. Such a template contains a credential, so never share it or its forks.
 
 Check that your provider is installed and authenticated in the worker before assigning a task. Private repositories also need read access to the target repository. Review the scope of any GitHub access you grant. Keep personal files, production secrets and unrelated repositories out of this environment.
 
@@ -55,9 +55,9 @@ Check that your provider is installed and authenticated in the worker before ass
 For a trial, skip this step. For ongoing use, [initialize the pool](../README.md#first-run) first and install the service from a permanent location.
 
 ```sh
-boat-pool service install
+vm-pool service install
 ```
 
-The service remembers the PATH from this moment. Install it again after you move `boat-pool`, `boat` or `t3`. If you start `boat-pool` through a wrapper script, let the wrapper export its own absolute path as `BOAT_POOL_PROGRAM`, and the service runs the wrapper. Its log is `~/.local/state/boat-pool/sweep.log`.
+The service remembers the PATH from this moment. Install it again after you move `vm-pool`, `boat` or `t3`. If you start `vm-pool` through a wrapper script, let the wrapper export its own absolute path as `BOAT_POOL_PROGRAM`, and the service runs the wrapper. Its log is `~/.local/state/boat-pool/sweep.log`.
 
 Return to the [first run](../README.md#first-run) with your template ID.

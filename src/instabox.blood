@@ -1,0 +1,86 @@
+/// Dedicated, user-provisioned Linux machines. The pool never deletes one.
+namespace vm_pool
+
+@derive(std.Json)
+pub struct FixedWorker {
+    pub sandbox: str, pub provider: str, pub state: str, pub active_job: Option<str>, pub available: bool,
+}
+
+pub fn ib(args: Vec<str>) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let full: Vec<str> = ["instabox", args[0].clone(), "--json"]
+    for arg in args[1..args.len()] { full.push(arg.clone()) }
+    let result = run(full, 300, .None)?
+    if !succeeded(result) { fail Fault { message: "instabox ${args[0]} failed" } }
+    parse(result.stdout, "instabox")?
+}
+
+priv fn matches_box(box: std.json.Value, pool: str, provider: str) -> bool {
+    let .Some(meta) = box.get_view("metadata") else { return false }
+    let .Some(vault) = box.get_view("vault") else { return false }
+    vault.as_bool() == .Some(false) && text_at(meta, "vm-pool") == .Some(pool.clone())
+        && text_at(meta, "provider") == .Some(provider.clone())
+}
+
+pub fn ib_state(job: Job, config: Config) -> str needs { std.sys.Process } fails { Fault } {
+    let id = need(job.sandbox, "sandbox")?
+    if !id.starts_with("m_") || !is_name(id, "_-") { fail Fault { message: "invalid machine ID" } }
+    let box = ib(["get", id.clone()])?
+    if config.pool != job.pool || text_at(box, "id") != .Some(id.clone()) || !matches_box(box, config.pool, job.provider) {
+        fail Fault { message: "InstaBox ownership check failed for $id" }
+    }
+    let state = need(text_at(box, "state"), "machine state")?
+    if state == "suspended" { "archived" } else if state == "running" { "idle" } else { state }
+}
+
+pub fn instabox_workers(config: Config) -> Vec<FixedWorker> needs { Machine } fails { Fault } {
+    let boxes = ib(["ls"])?
+    let jobs = all_jobs()?
+    let workers: Vec<FixedWorker> = []
+    for i in 0..boxes.len() {
+        let box = boxes.at(i) ?? .Null
+        let .Some(meta) = box.get_view("metadata") else { continue }
+        let provider = text_at(meta, "provider") ?? ""
+        if !PROVIDERS.split(", ").contains(provider.clone()) || !matches_box(box, config.pool, provider) { continue }
+        let id = need(text_at(box, "id"), "machine ID")?
+        if !id.starts_with("m_") || !is_name(id, "_-") { fail Fault { message: "invalid machine ID" } }
+        let state = text_at(box, "state") ?? "unknown"
+        let active: Option<str> = .None
+        for job in jobs {
+            if job.phase != "closed" && job.sandbox == .Some(id.clone()) { active = .Some(job.job.clone()) }
+        }
+        let available = active.is_none() && state == "suspended"
+        workers.push(FixedWorker { sandbox: id, provider, state, active_job: active, available })
+    }
+    workers
+}
+
+pub fn ib_credit(count: u64) needs { std.sys.Process } fails { Fault } {
+    let usage = ib(["usage"])?
+    let .Some(cost) = usage.get_view("cost") else { fail Fault { message: "missing InstaBox usage" } }
+    if (number_at(cost, "creditRemainingUSD") ?? 0.0) < count.to_f64() * 0.10 {
+        fail Fault { message: "insufficient included InstaBox credit" }
+    }
+}
+
+pub fn ib_plan(config: Config, providers: Vec<str>) -> Vec<str> needs { Machine } fails { Fault } {
+    let workers = instabox_workers(config)?
+    let selected: Vec<str> = []
+    for provider in providers {
+        let found = false
+        for w in workers {
+            if w.available && w.provider == provider && !selected.contains(w.sandbox.clone()) {
+                selected.push(w.sandbox.clone())
+                found = true
+                break
+            }
+        }
+        if !found { fail Fault { message: "no free suspended InstaBox worker for $provider" } }
+    }
+    ib_credit(providers.len())?
+    selected
+}
+
+pub fn ib_pause(job: Job, config: Config) needs { std.sys.Process } fails { Fault } {
+    if ib_state(job, config)? == "idle" { ib(["suspend", need(job.sandbox, "sandbox")?])? }
+    if ib_state(job, config)? != "archived" { fail Fault { message: "InstaBox did not suspend" } }
+}
