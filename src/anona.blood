@@ -1,0 +1,105 @@
+/// Temporary, login-free Anona Compute workers, created from one clean custom template.
+namespace vm_pool
+
+/// Anona pauses a worker at this deadline. `reconnect` starts a new one.
+priv const ANONA_TTL: str = "2h"
+
+/// Other clouds put a prefix and an underscore in front of their sandbox IDs.
+pub fn an_id(id: str) -> bool { id.len() >= 12 && id.len() <= 64 && is_name(id, "") && id == id.lower() }
+
+priv fn anona(args: Vec<str>, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { Fault } {
+    let full: Vec<str> = ["anona-compute"]
+    for arg in args { full.push(arg.clone()) }
+    full.push("--json")
+    run(full, seconds, .None)?
+}
+
+/// Returns the ID of the configured template. Sandboxes report that ID, not the name.
+pub fn an_plan() -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let name = need(std.sys.Env.var("VM_POOL_ANONA_TEMPLATE"),"VM_POOL_ANONA_TEMPLATE")?
+    if !is_name(name,"_-") { fail Fault {message:"invalid Anona template"} }
+    let output = anona(["template","info",name.clone()],60)?
+    if !succeeded(output) { fail Fault {message:"cannot inspect Anona template $name; check anona-compute login"} }
+    let info = parse(output.stdout,"anona-compute template info")?
+    let .Some(found) = info.get_view("template") else { fail Fault {message:"Anona template missing"} }
+    let id = text_at(found,"template_id") ?? ""
+    let size = match found.get_view("start_size") { .Some(v) => text_at(v,"name") ?? "", .None => "" }
+    if text_at(found,"status") != .Some("ready") || true_at(found,"public") || size != "medium" || !is_name(id,"_-") {
+        fail Fault {message:"expected your own ready Anona template that starts at medium"}
+    }
+    id
+}
+
+priv fn an_inspect(job: Job, config: Config) -> str needs { std.sys.Process } fails { Fault } {
+    let id = need(job.sandbox,"Anona sandbox")?
+    if !an_id(id) { fail Fault {message:"invalid Anona sandbox ID"} }
+    let output = anona(["info",id.clone()],60)?
+    // The CLI exits with 4 only when the API reports that the sandbox does not exist.
+    if output.status == .Code(4) { fail Fault {message:"Anona sandbox $id does not exist",gone:true} }
+    if !succeeded(output) { fail Fault {message:"cannot inspect Anona sandbox $id; check anona-compute login"} }
+    let box = parse(output.stdout,"anona-compute info")?
+    let .Some(labels) = box.get_view("metadata") else { fail Fault {message:"Anona metadata missing"} }
+    if job.pool != config.pool || text_at(box,"sandbox_id") != .Some(id.clone())
+        || text_at(box,"template_id") != .Some(job.anona_template.clone())
+        || text_at(labels,"pool") != .Some(config.pool.clone()) || text_at(labels,"job") != .Some(job.job.clone()) {
+        fail Fault {message:"Anona ownership check failed for $id"}
+    }
+    text_at(box,"state") ?? "unknown"
+}
+
+pub fn an_state(job: Job, config: Config) -> str needs { std.sys.Process } fails { Fault } {
+    let state = an_inspect(job,config)?
+    // The pool reserves "running" for a busy Boat agent.
+    if state == "running" { "idle" } else if state == "paused" { "archived" }
+        else if state == "pausing" { "archiving" } else { state }
+}
+
+pub fn an_find(mut job: Job, config: Config) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
+    let output = anona(["list","--state","all","--metadata","pool=${config.pool}","--metadata","job=${job.job}"],60)?
+    if !succeeded(output) { fail Fault {message:"cannot list Anona sandboxes for ${job.job}"} }
+    let boxes = parse(output.stdout,"anona-compute list")?
+    if !boxes.is_array() || boxes.len() > 1 { fail Fault {message:"ambiguous Anona sandbox list"} }
+    if boxes.len() == 0 { return false }
+    let candidate = job.clone()
+    candidate.sandbox = text_at(boxes.at(0) ?? .Null,"sandbox_id")
+    an_inspect(candidate,config)?
+    job.sandbox = candidate.sandbox.clone()
+    job.save()?
+    true
+}
+
+pub fn an_create(mut job: Job, config: Config) needs { Machine } fails { Fault } {
+    // The sandbox is found by its metadata, also after a lost reply. Never repeat create.
+    let reply = anona(["create","--template",job.anona_template.clone(),"--size","medium","--name","t3-${job.job}",
+        "--metadata","pool=${config.pool}","--metadata","job=${job.job}","--idempotency-key",job.job.clone(),
+        "--timeout",ANONA_TTL,"--auto-pause","--create-timeout","10m"],630)?
+    if !an_find(mut job,config)? {
+        let hint = if reply.status == .Code(5) { "plan limit reached or free credit used up" } else { "check your account before retrying" }
+        fail Fault {message:"Anona creation unconfirmed; $hint"}
+    }
+}
+
+pub fn an_action(job: Job, config: Config, action: str) needs { std.sys.Process } fails { Fault } {
+    let state = an_state(job,config)?
+    if action == "pause" && state == "archived" { return }
+    let id = need(job.sandbox,"Anona sandbox")?
+    let args: Vec<str> = [action.clone(),id.clone()]
+    if action == "resume" { args.push("--timeout"); args.push(ANONA_TTL.clone()) }
+    if !succeeded(anona(args,630)?) { fail Fault {message:"Anona $action unconfirmed for $id"} }
+}
+
+/// Starts a process that outlives the CLI call.
+pub fn an_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    if !an_id(id) { fail Fault {message:"invalid Anona sandbox ID"} }
+    let output = run(["anona-compute","exec",id.clone(),"--background","--","bash","-ec",command.clone()],90,.None)?
+    if !succeeded(output) { fail Fault {message:"Anona background command failed"} }
+}
+
+/// Anona gives a worker only a link-local IPv4 address. Tailscale takes that for "no network"
+/// and never signs in. A second, private address changes that. Outgoing traffic keeps the first one.
+pub fn an_network(id: str) needs { std.sys.Process } fails { Fault } {
+    if !an_id(id) { fail Fault {message:"invalid Anona sandbox ID"} }
+    let output = run(["anona-compute","exec",id.clone(),"--user","root","--cmd-timeout","20s","--",
+        "ip","addr","replace","10.255.255.254/32","dev","eth0"],60,.None)?
+    if !succeeded(output) { fail Fault {message:"cannot prepare the Anona network; does the template have iproute2?"} }
+}

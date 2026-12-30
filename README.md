@@ -13,7 +13,7 @@ Both workers fetch the same commit from GitHub. `start` launches T3 Code on each
 
 Already using Boat? Give your coding agent [AGENTS.md](AGENTS.md) and ask it to try one scratch worker, show you the patch and close the worker.
 
-[Temporary Cubicle workers](docs/cubicle.md) support login-free scratch jobs over Tailscale.
+Temporary [Cubicle](docs/cubicle.md) and [Anona](docs/anona.md) workers support login-free scratch jobs over Tailscale.
 
 ## Install
 

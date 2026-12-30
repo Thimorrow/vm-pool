@@ -84,6 +84,11 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
         if succeeded(out) { return .Ok(out.stdout) }
         return .Err(out.stdout)
     }
+    if an_id(sandbox) {
+        let out = run(["anona-compute","exec",sandbox.clone(),"--cmd-timeout","${seconds}s","--","bash","-c",command.clone()],seconds+90,.None)?
+        if succeeded(out) { return .Ok(out.stdout) }
+        return .Err(out.stdout)
+    }
     if sandbox.starts_with("sb_") { return heaven_remote(sandbox, command, seconds)? }
     let args: Vec<str> = if sandbox.starts_with("m_") {
         ["instabox", "exec", "--json", sandbox.clone(), "--timeout", "$seconds", "--", command.clone()]

@@ -158,6 +158,54 @@ class CliTest(unittest.TestCase):
         self.assertFalse(self.calls("boxes"))
         self.assertFalse(self.calls("fork"))
 
+    def anona(self):
+        (self.home / ".config/boat-pool/config.json").unlink()
+        path = self.home / "cloud.env"
+        path.write_text("TS_CLIENT_ID=id\nTS_CLIENT_SECRET=SECRET\nTS_TAILNET_ID=tn-1\n")
+        path.chmod(0o600)
+        self.cli("init", "--cloud", "anona", "--tailscale", str(path))
+        self.env["VM_POOL_ANONA_TEMPLATE"] = "t3-lean"
+        return ("start", "--cloud", "anona", "--no-login", "@scratch", "-", "codex")
+
+    def test_anona_lifecycle(self):
+        args = self.anona()
+        (self.root / "lose-reply").touch()
+        job = self.cli(*args)["jobs"][0]
+        name = job["job"]
+        self.assertEqual(job["host"], f"anona-{name}.tail1.ts.net")
+        self.assertEqual(len(self.calls("create")), 1)
+        Path(job["checkout"], "file").write_text("anona patch")
+        self.cli("pause", name)
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        # Anona paused the worker at its deadline, and T3 answers late after the resume.
+        self.edit(self.box(job), state="paused")
+        (self.root / "slow-identity").touch()
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        self.assertIn("anona patch", Path(self.cli("collect", name)["patch"]).read_text())
+        tags = dict(pool=job["pool"], job=name)
+        self.edit(self.box(job), labels=dict(tags, job="foreign"))
+        self.cli("close", name, code=1)
+        self.edit(self.box(job), labels=tags, template_id="other")
+        self.cli("close", name, code=1)
+        self.assertFalse(self.calls("delete"))
+        self.edit(self.box(job), template_id="tpl1")
+        self.assertEqual(self.cli("close", name)["result"], "deleted")
+        self.assertFalse(self.box(job).exists())
+        self.assertNotIn("SECRET", (self.root / "calls").read_text())
+
+    def test_anona_limits(self):
+        args = self.anona()
+        self.cli("start", "--cloud", "anona", "@scratch", "-", "codex", code=2)
+        self.cli(*args[:4], "owner/project", "a"*40, "codex", code=1)
+        self.assertFalse(self.calls("create"))
+        (self.root / "empty").touch()
+        self.assertIn("free credit", self.cli(*args, code=1)["batch_error"])
+
+    def test_anona_gone(self):
+        job = self.cli(*self.anona())["jobs"][0]
+        self.box(job).unlink()
+        self.assertEqual(self.cli("close", job["job"])["result"], "already gone")
+
     def test_heaven_lifecycle(self):
         (self.home / ".config/boat-pool/config.json").unlink()
         self.cli("init", "--cloud", "heaven")

@@ -13,6 +13,7 @@ ib = Path(sys.argv[0]).name == "instabox"
 hvn = Path(sys.argv[0]).name == "hvn"
 ssh = Path(sys.argv[0]).name == "ssh"
 cb = Path(sys.argv[0]).name == "cubicle"
+an = Path(sys.argv[0]).name == "anona-compute"
 if hvn:
     assert args.pop(0) == "sandbox"
 elif ssh:
@@ -29,7 +30,7 @@ elif ssh:
         else:
             assert args[-1].startswith("runuser -u user -- timeout")
             args = ["exec", args[-2].removesuffix(".hvn")]
-elif not ib and not cb:
+elif not ib and not cb and not an:
     assert [args.pop(0), args.pop(0)] == ["--json", "--no-update"]
 cmd = args.pop(0)
 with (root / "calls").open("a") as f:
@@ -78,6 +79,46 @@ if cb:
     assert cmd == "exec" and args[-4:-2] == ["--", "bash"]
     key_input = "--stdin-file" in args
     args = (["--detach"] if "--detach" in args else []) + [args[0], args[-1]]
+
+if an:
+    import uuid
+    def show(name):
+        b = box(name)
+        return {**b, "sandbox_id": name, "metadata": b["labels"]}
+    if cmd == "template":
+        assert args == ["info", "t3-lean", "--json"]
+        out({"template": {"template_id": "tpl1", "status": "ready", "public": False, "start_size": {"name": "medium"}}})
+    if cmd == "create":
+        assert "--auto-pause" in args and option("--timeout") == "2h" and option("--template") == "tpl1"
+        if (root / "empty").exists(): out({"error": "credit_exhausted"}, 5)
+        name = uuid.uuid4().hex
+        bindir = root / name / ".local/bin"
+        bindir.mkdir(parents=True)
+        (bindir / "t3").symlink_to(Path(__file__).with_name("worker-t3"))
+        tags = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--metadata")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            save(name, dict(template_id="tpl1", state="running", labels=tags, port=sock.getsockname()[1]))
+        out({}, int((root / "lose-reply").exists()))
+    if cmd == "list":
+        assert option("--state") == "all"
+        tags = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--metadata")
+        out([show(p.parent.name) for p in root.glob("*/box.json") if tags.items() <= json.loads(p.read_text())["labels"].items()])
+    if cmd in ("info", "pause", "resume", "delete"):
+        if not (root / args[0] / "box.json").exists(): out({"error": "not found"}, 4)
+        if cmd == "info": out(show(args[0]))
+        if cmd == "resume": assert option("--timeout") == "2h"
+        if cmd == "delete": (root / args[0] / "box.json").unlink()
+        else: save(args[0], {**box(args[0]), "state": "paused" if cmd == "pause" else "running"})
+        out({})
+    if cmd == "exec" and "--user" in args:
+        assert option("--user") == "root" and args[-6:-1] == ["ip", "addr", "replace", "10.255.255.254/32", "dev"]
+        save(args[0], {**box(args[0]), "network": True})
+        out({})
+    if "--background" in args and "tailscaled" in args[-1]: assert box(args[0])["network"]
+    assert cmd == "exec" and args[-4:-2] == ["--", "bash"]
+    key_input = "--stdin" in args
+    args = (["--detach"] if "--background" in args else []) + [args[0], args[-1]]
 
 if hvn:
     assert args[:3] == ["--json", "--project", "test-project"]
@@ -177,7 +218,7 @@ if cmd == "files":
     assert args[0] == "put"; box(args[1]); shutil.copy(args[2], args[3]); out({"ok": True})
 if cmd == "exec":
     if ssh and not key_input: args.append(sys.stdin.read())
-    if box(args[-2])["state"] != ("running" if ssh or hvn or cb else "ready"): out({"event": "error", "error": "not running", "status": 409}, 1)
+    if box(args[-2])["state"] != ("running" if ssh or hvn or cb or an else "ready"): out({"event": "error", "error": "not running", "status": 409}, 1)
     detach = "--detach" in args
     name, command = args[-2:]
     port = str(box(name)["port"])
@@ -198,7 +239,7 @@ if cmd == "exec":
         out({"processId": p.pid})
     p = subprocess.run(["bash", "-c", command], env=env, capture_output=True, text=True,
                        input=sys.stdin.read() if key_input else None)
-    if ssh or cb:
+    if ssh or cb or an:
         print(p.stdout, end="")
         raise SystemExit(p.returncode)
     if (root / "corrupt").exists() and '"data"' in p.stdout:

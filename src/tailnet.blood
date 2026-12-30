@@ -94,6 +94,9 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
         let cmd = "umask 077; cd ~/.local/boat-ts && exec ./tailscaled --tun=userspace-networking --state=mem: --socket=$$HOME/.local/boat-ts/tailscaled.sock > daemon.log 2>&1"
         if !job.cubicle_snapshot.is_empty() {
             cb_detach(sandbox,cmd)?
+        } else if !job.anona_template.is_empty() {
+            an_network(sandbox)?
+            an_detach(sandbox,cmd)?
         } else if job.instabox {
             ib(["exec",sandbox.clone(),"--background","--",cmd])?
         } else if !job.heaven_project.is_empty() {
@@ -106,18 +109,20 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             if remote(sandbox,alias,30)? is .Err(_) { fail Fault {message:"cannot link the Boat socket"} }
         }
     }
-    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
+    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
     let name = "$provider-${job.job}"
     if !true_at(worker(sandbox, "tailscale_signed_in", "{}", 60)?, "signed_in") {
         let suffix = hex_id(8)?
         let distant = "/tmp/boat-pool-key-$suffix"
         let key = auth_key(net)?
-        if !job.cubicle_snapshot.is_empty() || job.instabox || !job.heaven_project.is_empty() {
+        if !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || job.instabox || !job.heaven_project.is_empty() {
             // The one-use key is stdin, never an argument, a job record or a log entry.
             let body = "set -euC; umask 077; trap 'rm -f $distant' EXIT; cat > $distant; ~/.local/boat-ts/tailscale --socket=$$HOME/.local/boat-ts/tailscaled.sock up --auth-key=file:$distant --accept-dns=false --accept-routes=false --hostname=$name --timeout=45s >/dev/null"
             let args = heaven_ssh()
             if !job.cubicle_snapshot.is_empty() {
                 args = ["cubicle","exec",sandbox.clone(),"--stdin-file","-","--timeout","60","--","bash","-ec",body.clone()]
+            } else if !job.anona_template.is_empty() {
+                args = ["anona-compute","exec",sandbox.clone(),"--stdin","--cmd-timeout","60s","--","bash","-ec",body.clone()]
             } else if job.instabox {
                 args = ["instabox","exec","--json",sandbox.clone(),"--stdin","--timeout","60","--",body.clone()]
             } else {

@@ -110,6 +110,7 @@ pub fn owned_until(job: Job, config: Config) -> (str, str) needs { std.sys.Proce
     let id = need(job.sandbox, "sandbox")?
     if !job.heaven_project.is_empty() { return (heaven_state(job, config)?, "") }
     if !job.cubicle_snapshot.is_empty() { return (cb_state(job, config)?, "") }
+    if !job.anona_template.is_empty() { return (an_state(job, config)?, "") }
     if job.instabox { return (ib_state(job, config)?, "") }
     let info = boat(["info", id.clone()], 120)?
     let ours = false
@@ -174,6 +175,13 @@ priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
             cb_action(job, config, "start")?
             return
         }
+        if !job.anona_template.is_empty() {
+            check_slots(1, job.job)?
+            job.phase = "resuming"
+            job.save()?
+            an_action(job, config, "resume")?
+            return
+        }
         if job.instabox {
             check_slots(1, job.job)?
             ib_credit(1)?
@@ -206,6 +214,7 @@ priv fn is_sandbox_id(id: str) -> bool { is_name(id, "_-") }
 priv fn find_sandbox(mut job: Job, config: Config) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
     if !job.cubicle_snapshot.is_empty() { return cb_find(mut job, config)? }
+    if !job.anona_template.is_empty() { return an_find(mut job, config)? }
     let found = if !job.heaven_project.is_empty() {
         heaven(job.heaven_project, ["list", "--label", "pool:${config.pool}", "--label", "job:${job.job}"])?
     } else {
@@ -540,6 +549,8 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
             heaven(job.heaven_project, ["exec", sandbox.clone(), "--detach", "--", "runuser -u user -- bash -ec $cmd"])?
         } else if !job.cubicle_snapshot.is_empty() {
             cb_detach(sandbox, launch)?
+        } else if !job.anona_template.is_empty() {
+            an_detach(sandbox, launch)?
         } else if job.instabox {
             ib(["exec", sandbox.clone(), "--background", "--", launch])?
         } else {
@@ -547,11 +558,11 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         }
     }
     let limit = deadline(SERVER_SECONDS)
-    // A resumed Cubicle Box may need a fresh T3 process. Its listener can
+    // A resumed Cubicle or Anona worker may need a fresh T3 process. Its listener can
     // open before the identity endpoint is ready. Keep requiring the same ID.
     let identity_limit = deadline(15)
     while state != "running" {
-        if state == "foreign" && (job.cubicle_snapshot.is_empty() || job.phase != "resuming"
+        if state == "foreign" && ((job.cubicle_snapshot.is_empty() && job.anona_template.is_empty()) || job.phase != "resuming"
             || job.environment.is_none() || std.sys.Clock.now() > identity_limit) {
             fail Fault { message: "another process uses port $REMOTE_PORT on the worker" }
         }
@@ -671,14 +682,14 @@ priv fn check_slots(count: u64, exclude: str) needs { std.sys.Env, std.sys.Fs } 
 pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started needs { Machine } fails { Fault } {
     check_target(repo, sha, providers)?
     let config = load_config()?
-    if cloud == "cubicle" {
-        if repo != "@scratch" { fail Fault { message: "Cubicle accepts scratch jobs only" } }
-        if config.tailscale.is_none() { fail Fault { message: "Cubicle requires Tailscale" } }
+    if cloud == "cubicle" || cloud == "anona" {
+        if repo != "@scratch" { fail Fault { message: "$cloud accepts scratch jobs only" } }
+        if config.tailscale.is_none() { fail Fault { message: "$cloud requires Tailscale" } }
     }
     if cloud == "instabox" {
         if repo != "@scratch" { fail Fault { message: "dedicated InstaBox workers accept trusted scratch jobs only" } }
     } else if cloud == "boat" {
-        if config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
+        if config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
         check_environment(environment_for(repo, config))?
     }
     if config.tailscale is .Some(path) { check_tailnet(path)? }
@@ -728,6 +739,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
     let jobs: Vec<Job> = []
     check_slots(providers.len(), "")?
     let cubicle_snapshot = if cloud == "cubicle" { cb_plan()? } else { "" }
+    let anona_template = if cloud == "anona" { an_plan()? } else { "" }
     let fixed = cloud == "instabox"
     let (project, snapshot, source) = if cloud == "heaven" { heaven_plan(providers.len())? } else { ("", "", "") }
     let machines: Vec<str> = if fixed { ib_plan(config, providers)? } else { [] }
@@ -747,7 +759,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
             linked: .None, active: now, tailscale: config.tailscale.is_some(), instabox: fixed,
-            cubicle_snapshot: cubicle_snapshot.clone(),
+            cubicle_snapshot: cubicle_snapshot.clone(), anona_template: anona_template.clone(),
             heaven_project: project.clone(), heaven_source: source.clone(),
         }
         if fixed {
@@ -761,6 +773,8 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
         job.save()?
         let forked: Result<(), Fault> = if cloud == "cubicle" {
             try cb_create(mut job, config)
+        } else if cloud == "anona" {
+            try an_create(mut job, config)
         } else if cloud == "heaven" {
             try create_heaven(mut job, config, snapshot)
         } else { try fork_job(mut job, config) }
@@ -948,7 +962,7 @@ pub fn pause_worker(name: str) -> Job needs { Machine } fails { Fault } {
     let guard = job_lock(name, true)?
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
-    if job.cubicle_snapshot.is_empty() && !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause requires Cubicle, Heaven or InstaBox" } }
+    if job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause requires Anona, Cubicle, Heaven or InstaBox" } }
     usable(job, config, false)?
     if job.launched {
         require_idle(job)?
@@ -957,7 +971,7 @@ pub fn pause_worker(name: str) -> Job needs { Machine } fails { Fault } {
     }
     disconnect(mut job)?
     leave_tailnet(job)?
-    if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
+    if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if !job.anona_template.is_empty() { an_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
     job.phase = "paused"
     job.save()?
     job
@@ -1018,6 +1032,8 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
             }
         } else if !job.cubicle_snapshot.is_empty() {
             cb_action(job, config, "delete")?
+        } else if !job.anona_template.is_empty() {
+            an_action(job, config, "delete")?
         } else { boat(["delete", "--yes", need(job.sandbox, "sandbox")?], 300)? }
     }
     job.phase = "closed"

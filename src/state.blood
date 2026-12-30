@@ -44,6 +44,7 @@ pub struct Job {
     /// T3 may have run on the worker, so it can hold agent work.
     pub launched: bool = false
     pub cubicle_snapshot: str = ""
+    pub anona_template: str = ""
     pub instabox: bool = false
     pub heaven_project: str = ""
     pub heaven_source: str = ""
