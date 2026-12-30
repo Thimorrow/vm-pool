@@ -73,6 +73,10 @@ pub fn heaven_remote(id: str, command: str, seconds: u64) -> Result<str, str>
     needs { std.sys.Process } fails { Fault } {
     if !is_name(id, "_") { fail Fault { message: "invalid Heaven target" } }
     let args = heaven_ssh()
+    // Reuse only the short-lived data channel for this exact sandbox.
+    args.push("-oControlMaster=auto")
+    args.push("-oControlPersist=45s")
+    args.push("-oControlPath=~/.config/heaven/ssh/vmp-$id")
     args.push("$id.hvn")
     args.push("runuser -u user -- timeout $seconds bash -se")
     let input = r##"cd "$HOME"

@@ -18,12 +18,17 @@ worker() {
 set -euo pipefail
 cd "$(mktemp -d)"
 mkdir -p ~/.local/bin
-curl -fsSL https://t3.codes/install.sh -o t3.sh
-T3CODE_VERSION=$1 sh t3.sh
+(curl -fsSL https://t3.codes/install.sh -o t3.sh &&
+T3CODE_VERSION=$1 sh t3.sh) & install_t3=$!
 curl -fsSL "https://github.com/Thimorrow/vm-pool/releases/download/$2/vm-pool-linux-x86_64.tar.gz" -o vm.tar.gz
 echo "$3  vm.tar.gz" | sha256sum -c -
 tar -xOzf vm.tar.gz vm-pool > ~/.local/bin/vm-pool-worker
 chmod 700 ~/.local/bin/vm-pool-worker
+# Populate the verified Tailscale cache while T3 installs, without starting a daemon.
+~/.local/bin/vm-pool-worker worker tailscale_install '{}' >/dev/null &
+cache_ts=$!
+wait "$install_t3"
+wait "$cache_ts"
 WORKER
   runuser -u user -- env HOME=/home/user USER=user PATH="/home/user/.local/bin:$PATH" \
     bash /tmp/vm-pool-worker.sh "$T3_VERSION" "$WORKER_VERSION" "$WORKER_SHA256"

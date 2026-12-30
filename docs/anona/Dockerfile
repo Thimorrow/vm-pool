@@ -17,3 +17,13 @@ RUN mkdir -p ~/.local/bin && cd /tmp \
  && tar -xOzf vm.tar.gz vm-pool > ~/.local/bin/vm-pool-worker && chmod 700 ~/.local/bin/vm-pool-worker \
  && rm t3.sh vm.tar.gz && t3 --version && vm-pool-worker --help >/dev/null \
  && test ! -e ~/.t3/userdata/statev2.sqlite && test ! -e ~/.codex/auth.json && test ! -e ~/.claude/.credentials.json
+
+# Cache verified tools only. Each job gets a fresh Tailscale identity.
+RUN set -eu; mkdir -p "$HOME/.local/boat-ts"; cd "$HOME/.local/boat-ts"; \
+    archive=tailscale_1.106.6_amd64; \
+    curl -fsSL --retry 2 "https://pkgs.tailscale.com/stable/$archive.tgz" -o ts.tgz; \
+    echo 'c5913f5e0ffe507759df6bdc318c6668b808dd798dd48ccdb085403c3b702eb7  ts.tgz' | sha256sum -c -; \
+    tar -xzf ts.tgz --strip-components=1 "$archive/tailscale" "$archive/tailscaled"; \
+    rm ts.tgz; chmod 700 tailscale tailscaled; sha256sum tailscale tailscaled > binaries.sha256; \
+    shasum -a 256 -c binaries.sha256; ./tailscale version | grep -q '^1.106.6'; \
+    test ! -e "$HOME/.t3/userdata/statev2.sqlite"; test ! -e "$HOME/.boat-pool"; test ! -e "$HOME/projects"

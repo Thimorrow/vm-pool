@@ -98,7 +98,7 @@ priv fn check_limits(count: u64, config: Config) needs { std.sys.Process } fails
 }
 
 /// Clouds that take only login-free scratch jobs over Tailscale.
-pub fn login_free(cloud: str) -> bool { cloud == "cubicle" || cloud == "anona" || cloud == "prized" || cloud == "celesto" || cloud == "promigence" }
+pub fn login_free(cloud: str) -> bool { cloud == "cubicle" || cloud == "anona" || cloud == "house" || cloud == "prized" || cloud == "celesto" || cloud == "promigence" }
 
 pub fn is_stopped(state: str) -> bool { state == "stopped" || state == "archived" }
 pub fn is_running(state: str) -> bool { state == "ready" || state == "idle" || state == "running" }
@@ -115,6 +115,7 @@ pub fn owned_until(job: Job, config: Config) -> (str, str) needs { std.sys.Clock
     if !job.heaven_project.is_empty() { return (heaven_state(job, config)?, "") }
     if !job.cubicle_snapshot.is_empty() { return (cb_state(job, config)?, "") }
     if !job.anona_template.is_empty() { return (an_state(job, config)?, "") }
+    if job.house { return hs_state(job, config)? }
     if job.prized { return pz_state(job, config)? }
     if job.celesto { return (ce_state(job, config)?, "") }
     if !job.promigence_snapshot.is_empty() { return pr_state(job, config)? }
@@ -157,12 +158,18 @@ priv fn usable(job: Job, config: Config, wait: bool) needs { std.sys.Clock, std.
 /// Resumes a stopped worker. Its processes are usually gone, but its files are kept.
 priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
     let limit = deadline(READY_SECONDS)
-    while "archiving stopping".split(" ").contains(owned(job, config)?) && std.sys.Clock.now() < limit { sleep_ms(3000) }
     let state = owned(job, config)?
+    while "archiving stopping".split(" ").contains(state.clone()) && std.sys.Clock.now() < limit {
+        sleep_ms(1000)
+        state = owned(job, config)?
+    }
     if job.instabox && job.phase == "reserved" && state != "archived" {
         fail Fault { message: "the reserved machine was resumed outside the pool" }
     }
-    if !is_stopped(state) { return }
+    if !is_stopped(state) {
+        if !is_running(state) { usable(job, config,true)? }
+        return
+    }
     {
         let guard = pool_lock()?
         defer std.sys.Fs.close_quiet(move guard)
@@ -187,6 +194,13 @@ priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
             job.phase = "resuming"
             job.save()?
             an_action(job, config, "resume")?
+            return
+        }
+        if job.house {
+            check_slots(1, job.job)?
+            job.phase = "resuming"
+            job.save()?
+            hs_action(job, config, "resume")?
             return
         }
         if job.prized {
@@ -227,6 +241,7 @@ priv fn wake(mut job: Job, config: Config) needs { Machine } fails { Fault } {
         if std.sys.Clock.now() > limit { fail Fault { message: "the sandbox did not resume" } }
         sleep_ms(1000)
     }
+    usable(job,config,true)?
 }
 
 /// Serializes everything that starts sandboxes, so that limits hold and the template stays stopped.
@@ -243,6 +258,7 @@ priv fn find_sandbox(mut job: Job, config: Config) -> bool
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
     if !job.cubicle_snapshot.is_empty() { return cb_find(mut job, config)? }
     if !job.anona_template.is_empty() { return an_find(mut job, config)? }
+    if job.house { return hs_find(mut job)? }
     if job.prized { return pz_find(mut job)? }
     if job.celesto { return ce_find(mut job)? }
     if !job.promigence_snapshot.is_empty() { return pr_find(mut job, config)? }
@@ -472,6 +488,10 @@ priv fn open_tailnet(mut job: Job, config: Config) needs { Machine } fails { Fau
         job.save()?
     }
     wait_reachable(address(job), node.ip)?
+    // Keep the provider transport available until the new connection is ready.
+    if !true_at(parse(channel_status(job)?,"channel")?,"ready") {
+        channel_start(job,node.ip) catch { _ => channel_stop(job) }
+    }
 }
 
 priv fn link(mut job: Job, access: str) needs { Machine } fails { Fault } {
@@ -533,14 +553,26 @@ priv fn server(job: Job) -> str needs { std.sys.Process } fails { Fault } {
     text_at(result, "server") ?? "unknown"
 }
 
+/// Starts a command that outlives the call on a worker of a login-free cloud.
+pub fn detach(job: Job, command: str) needs { std.sys.Process } fails { Fault } {
+    let sandbox = need(job.sandbox, "sandbox")?
+    if !job.cubicle_snapshot.is_empty() { cb_detach(sandbox, command)? }
+    else if !job.anona_template.is_empty() { an_detach(sandbox, command)? }
+    else if job.house { hs_detach(sandbox, command)? }
+    else if job.prized { pz_detach(sandbox, command)? }
+    else if job.celesto { ce_detach(sandbox, command)? }
+    else { let _ = pr_detach(sandbox, command, false)? }
+}
+
 /// Brings a job to the ready phase. Each step is safe to repeat.
 priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } {
     if job.sandbox.is_none() && !find_sandbox(mut job, config)? {
         fail Fault { message: "the fork was not created; close this job and start again" }
     }
     wake(mut job, config)?
-    usable(job, config, true)?
+    if job.phase == "resuming" { usable(job, config, true)? }
     let sandbox = need(job.sandbox, "sandbox")?
+    if job.house { let _ = hs_call("prepare",sandbox,job.pool,job.job,"",300)? }
     if job.prized { let _ = pz_call("prepare",sandbox,job.pool,job.job,"",300)? }
     if job.celesto { ce_prepare(sandbox)? }
     if job.instabox {
@@ -580,16 +612,8 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         if !job.heaven_project.is_empty() {
             let cmd = quote(launch)
             heaven(job.heaven_project, ["exec", sandbox.clone(), "--detach", "--", "runuser -u user -- bash -ec $cmd"])?
-        } else if !job.cubicle_snapshot.is_empty() {
-            cb_detach(sandbox, launch)?
-        } else if !job.anona_template.is_empty() {
-            an_detach(sandbox, launch)?
-        } else if job.prized {
-            pz_detach(sandbox, launch)?
-        } else if job.celesto {
-            ce_detach(sandbox, launch)?
-        } else if !job.promigence_snapshot.is_empty() {
-            let _ = pr_detach(sandbox, launch, false)?
+        } else if job.house || job.prized || job.celesto || !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || !job.promigence_snapshot.is_empty() {
+            detach(job, launch)?
         } else if job.instabox {
             ib(["exec", sandbox.clone(), "--background", "--", launch])?
         } else {
@@ -601,12 +625,12 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
     // open before the identity endpoint is ready. Keep requiring the same ID.
     let identity_limit = deadline(15)
     while state != "running" {
-        if state == "foreign" && ((job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.prized && !job.celesto && job.promigence_snapshot.is_empty()) || job.phase != "resuming"
+        if state == "foreign" && ((job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.house && !job.prized && !job.celesto && job.promigence_snapshot.is_empty()) || job.phase != "resuming"
             || job.environment.is_none() || std.sys.Clock.now() > identity_limit) {
             fail Fault { message: "another process uses port $REMOTE_PORT on the worker" }
         }
         if std.sys.Clock.now() > limit { fail Fault { message: "T3 did not start on the worker" } }
-        sleep_ms(1000)
+        sleep_ms(250)
         state = server(job)?
     }
     if job.tailscale { open_tailnet(mut job, config)? } else { open_tunnel(mut job)? }
@@ -728,7 +752,7 @@ pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started ne
     if cloud == "instabox" {
         if repo != "@scratch" { fail Fault { message: "dedicated InstaBox workers accept trusted scratch jobs only" } }
     } else if cloud == "boat" {
-        if config.template == "promigence-only" || config.template == "prized-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
+        if config.template == "promigence-only" || config.template == "house-only" || config.template == "prized-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
         check_environment(environment_for(repo, config))?
     }
     if config.tailscale is .Some(path) { check_tailnet(path)? }
@@ -779,6 +803,10 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
     check_slots(providers.len(), "")?
     let cubicle_snapshot = if cloud == "cubicle" { cb_plan()? } else { "" }
     let anona_template = if cloud == "anona" { an_plan()? } else { "" }
+    if cloud == "house" {
+        if providers.len()!=1 { fail Fault {message:"one House worker at a time"} }
+        let _ = hs_call("plan","","","","",60)?
+    }
     if cloud == "prized" { let _ = pz_call("plan","","","","",60)? }
     if cloud == "celesto" { ce_plan()? }
     let promigence_snapshot = if cloud == "promigence" { pr_plan()? } else { "" }
@@ -801,7 +829,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
             linked: .None, active: now, tailscale: config.tailscale.is_some(), instabox: fixed,
-            cubicle_snapshot: cubicle_snapshot.clone(), anona_template: anona_template.clone(), prized: cloud == "prized", celesto: cloud == "celesto", promigence_snapshot: promigence_snapshot.clone(),
+            cubicle_snapshot: cubicle_snapshot.clone(), anona_template: anona_template.clone(), house: cloud == "house", prized: cloud == "prized", celesto: cloud == "celesto", promigence_snapshot: promigence_snapshot.clone(),
             heaven_project: project.clone(), heaven_source: source.clone(),
         }
         if fixed {
@@ -817,6 +845,8 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             try cb_create(mut job, config)
         } else if cloud == "anona" {
             try an_create(mut job, config)
+        } else if cloud == "house" {
+            try hs_create(mut job)
         } else if cloud == "prized" {
             try pz_create(mut job)
         } else if cloud == "celesto" {
@@ -889,19 +919,24 @@ pub fn touch(name: str) -> Job needs { Machine } fails { Fault } {
     job
 }
 
-priv struct PatchInfo { sha256: str, size: u64 }
+priv struct PatchInfo { sha256: str, size: u64, first: str }
 
-priv fn make_patch(job: Job) -> PatchInfo needs { std.sys.Process } fails { Fault } {
+priv fn make_patch(job: Job, inline: bool) -> PatchInfo needs { std.sys.Process } fails { Fault } {
     let params = PatchParams {
         job: job.job.clone(), path: need(job.checkout, "checkout")?, base: need(job.base, "base commit")?,
     }
-    let result = worker(need(job.sandbox, "sandbox")?, "patch", std.json.encode(params), 600)?
+    let id = need(job.sandbox, "sandbox")?
+    let op = if inline { "patch" } else { "digest" }
+    let result = if channel_request(job,op,0) is .Some(data) { data } else if inline {
+        let read = ReadParams { job: job.job.clone(), offset: 0, length: CHUNK }
+        worker_patch(id,std.json.encode(params),std.json.encode(read))?
+    } else { worker(id,"patch",std.json.encode(params),600)? }
     let sha256 = text_at(result, "sha256") ?? ""
     let .Some(size) = count_at(result, "size") else { fail Fault { message: "worker returned no patch size" } }
     if sha256.len() != 64 || !std.enc.is_lower_hex(sha256) {
         fail Fault { message: "worker returned an invalid patch description" }
     }
-    PatchInfo { sha256, size }
+    PatchInfo { sha256, size, first: text_at(result,"data") ?? "" }
 }
 
 pub fn collect(name: str) -> Collected needs { Machine } fails { Fault } {
@@ -924,11 +959,15 @@ pub fn collect(name: str) -> Collected needs { Machine } fails { Fault } {
 /// Stores the current changes of a worker as a verified local patch.
 pub fn store_patch(mut job: Job) needs { Machine } fails { Fault } {
     let sandbox = need(job.sandbox, "sandbox")?
-    let info = make_patch(job)?
+    let info = make_patch(job,true)?
     let data = std.bytes.Bytes.new()
+    if !info.first.is_empty() {
+        let first = std.enc.base64_decode_vec(info.first,.Standard) catch { _ => fail Fault {message:"invalid inline patch"} }
+        data.push_bytes(first)
+    }
     while data.len() < info.size {
         let params = ReadParams { job: job.job.clone(), offset: data.len(), length: CHUNK }
-        let reply = worker(sandbox, "read", std.json.encode(params), 120)?
+        let reply = if channel_request(job,"read",data.len()) is .Some(block) { block } else { worker(sandbox, "read", std.json.encode(params), 120)? }
         let chunk = std.enc.base64_decode_vec(text_at(reply, "data") ?? "", .Standard) catch {
             _ => fail Fault { message: "worker returned invalid patch data" },
         }
@@ -953,7 +992,7 @@ pub fn store_patch(mut job: Job) needs { Machine } fails { Fault } {
 pub enum Activity { Busy(str), Recent, Idle }
 
 pub fn activity(job: Job) -> Activity needs { std.sys.Process } fails { Fault } {
-    let result = worker(need(job.sandbox, "sandbox")?, "activity", std.json.encode(JobParams { job: job.job.clone() }), 60)?
+    let result = if channel_request(job,"activity",0) is .Some(info) { info } else { worker(need(job.sandbox, "sandbox")?, "activity", std.json.encode(JobParams { job: job.job.clone() }), 60)? }
     let (.Some(active), .Some(processes)) = (count_at(result, "active"), result.get_view("processes")) else {
         fail Fault { message: "worker returned no activity" }
     }
@@ -998,7 +1037,7 @@ priv fn check_closable(job: Job, config: Config)
         fail Fault { message: "the stored patch is damaged; collect again" }
     }
     require_idle(job)?
-    if make_patch(job)?.sha256 != digest {
+    if make_patch(job,false)?.sha256 != digest {
         fail Fault { message: "the worker changed since the last collect; collect again" }
     }
     require_idle(job)?
@@ -1008,7 +1047,7 @@ priv fn check_closable(job: Job, config: Config)
 pub fn park(mut job: Job, config: Config) needs { Machine } fails { Fault } {
     disconnect(mut job)?
     leave_tailnet(job)?
-    if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if !job.anona_template.is_empty() { an_action(job, config, "pause")? } else if job.prized { pz_action(job, config, "pause")? } else if job.celesto { ce_action(job, config, "stop")? } else if !job.promigence_snapshot.is_empty() { pr_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
+    if !job.cubicle_snapshot.is_empty() { cb_action(job, config, "pause")? } else if !job.anona_template.is_empty() { an_action(job, config, "pause")? } else if job.house { hs_action(job, config, "pause")? } else if job.prized { pz_action(job, config, "pause")? } else if job.celesto { ce_action(job, config, "stop")? } else if !job.promigence_snapshot.is_empty() { pr_action(job, config, "pause")? } else if job.instabox { ib_pause(job, config)? } else { heaven_pause(job, config)? }
     job.phase = "paused"
     job.save()?
 }
@@ -1019,7 +1058,7 @@ pub fn pause_worker(name: str) -> Job needs { Machine } fails { Fault } {
     let guard = job_lock(name, true)?
     defer std.sys.Fs.close_quiet(move guard)
     let job = open_job(name)?
-    if job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.prized && !job.celesto && job.promigence_snapshot.is_empty() && !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause works on every cloud except Boat" } }
+    if job.cubicle_snapshot.is_empty() && job.anona_template.is_empty() && !job.house && !job.prized && !job.celesto && job.promigence_snapshot.is_empty() && !job.instabox && job.heaven_project.is_empty() { fail Fault { message: "pause works on every cloud except Boat" } }
     usable(job, config, false)?
     if job.launched {
         require_idle(job)?
@@ -1066,6 +1105,7 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
         }
     }
     disconnect(mut job)?
+    if result != "deleted" { channel_stop(job) }
     if result == "deleted" {
         // Checked again now that no local agent can reach the worker any more.
         try {
@@ -1076,6 +1116,7 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
                 fail Fault { message: "$message (unlinked, not deleted; run: vm-pool reconnect $name)" }
             },
         }
+        channel_stop(job)
         // An ephemeral node also disappears by itself, only later.
         if job.tailscale { worker(need(job.sandbox, "sandbox")?, "tailscale_logout", "{}", 60) ?? .Null }
         if !job.heaven_project.is_empty() {
@@ -1087,6 +1128,8 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
             cb_action(job, config, "delete")?
         } else if !job.anona_template.is_empty() {
             an_action(job, config, "delete")?
+        } else if job.house {
+            hs_action(job, config, "delete")?
         } else if job.prized {
             pz_action(job, config, "delete")?
         } else if job.celesto {

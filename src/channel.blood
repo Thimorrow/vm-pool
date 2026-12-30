@@ -1,0 +1,49 @@
+/// Per-job Tailscale transport for the existing worker operations only.
+namespace vm_pool
+
+priv fn channel_call(job: Job, op: str, arg: str, seconds: u64) -> str needs { std.sys.Process } fails { Fault } {
+    let script = r##"case "${VM_POOL_CHANNEL_DIR:-}" in /*) ;; *) exit 1;; esac; exec node "$VM_POOL_CHANNEL_DIR/channel.cjs" "$@""##
+    let output = run(["/bin/sh","-c",script,"vm-pool",op.clone(),job.job.clone(),arg.clone(),arg.clone()],seconds,.None)?
+    if !succeeded(output) { return "" }
+    output.stdout.trim().clone()
+}
+
+pub fn channel_status(job: Job) -> str needs { std.sys.Process } fails { Fault } {
+    let s = channel_call(job,"status","",3) ?? ""
+    if s.is_empty() { return "{\"ready\":false,\"count\":0}" }
+    s
+}
+
+pub fn channel_stop(job: Job) needs { std.sys.Process } {
+    if job.tailscale { let _ = channel_call(job,"stop","",3) ?? "" }
+}
+
+pub fn channel_request(job: Job, op: str, offset: u64) -> Option<std.json.Value> needs { std.sys.Process } {
+    if !job.tailscale || job.host.is_none() { return .None }
+    let raw = channel_call(job,op,"$offset",620) ?? ""
+    if raw.is_empty() { return .None }
+    if (try parse(raw,"channel")) is .Ok(data) {
+        if data.is_object() && data.get_view("error").is_none() { return .Some(data) }
+    }
+    .None
+}
+
+pub fn channel_start(job: Job, ip: str) needs { Machine } fails { Fault } {
+    if job.host.is_none() || std.sys.Env.var("VM_POOL_CHANNEL_DIR").is_none() { return }
+    let key = channel_call(job,"launch",ip,4)?
+    if key.len()!=60 { return }
+    let id = need(job.sandbox,"sandbox")?
+    let base = need(job.base,"base")?
+    let dir = need(std.sys.Env.var("VM_POOL_CHANNEL_DIR"),"VM_POOL_CHANNEL_DIR")?
+    let source = std.sys.Fs.read_text("$dir/worker-channel.cjs") catch { _ => fail Fault {message:"cannot read worker-channel.cjs"} }
+    let cmd = "cd && exec node -e ${quote(source)} ${quote(job.job)} ${quote(base)} ${quote(key)}"
+    if !job.heaven_project.is_empty() {
+        let _ = heaven(job.heaven_project,["exec",id.clone(),"--detach","--","runuser -u user -- bash -ec ${quote(cmd)}"])?
+    } else if job.instabox {
+        let _ = ib(["exec",id.clone(),"--background","--",cmd.clone()])?
+    } else if job.house || job.prized || job.celesto || !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || !job.promigence_snapshot.is_empty() {
+        detach(job,cmd)?
+    } else {
+        let _ = boat(["exec","--detach",id.clone(),cmd.clone()],60)?
+    }
+}

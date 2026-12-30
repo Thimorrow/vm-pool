@@ -1,7 +1,7 @@
-/// Manages isolated T3 Code workers across eight cloud providers.
+/// Manages isolated T3 Code workers across nine cloud providers.
 Package {
     name: "vm-pool"
-    version: "0.6.0"
+    version: "0.7.0"
     src: "src"
     entry: "vm_pool.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]

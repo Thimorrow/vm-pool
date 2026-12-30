@@ -300,7 +300,10 @@ if cmd == "exec":
         print(p.stdout, end="")
         raise SystemExit(p.returncode)
     if (root / "corrupt").exists() and '"data"' in p.stdout:
-        p.stdout = json.dumps({"data": "AAAA"})
+        # The first block now travels with its digest and size. Damage the payload only.
+        value = json.loads(p.stdout)
+        value["data"] = ("A" if value["data"][0] != "A" else "B") + value["data"][1:]
+        p.stdout = json.dumps(value)
     out({"exitCode": p.returncode, "stdout": p.stdout, "stderr": p.stderr, "timedOut": False}, p.returncode)
 if cmd == "forward":
     port = box(args[0])["port"]

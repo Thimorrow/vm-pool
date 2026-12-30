@@ -54,3 +54,17 @@ In T3, check that the address contains the worker's MagicDNS name and port 3773.
 The OAuth credentials stay on your machine. For each worker, vm-pool requests a key that works once and expires after five minutes. On Heaven and InstaBox it travels over standard input. Boat uses its private file channel. The worker reads it from a file that is deleted right after sign-in. The node is ephemeral and keeps its state in memory, so it leaves the tailnet when the worker is closed or paused. Tailscale runs in user space and forwards only port 3773.
 
 Workers need the x86-64 build of Tailscale 1.106.6. vm-pool downloads it and checks its SHA-256. To save that step on every start, keep the binaries in your template under `~/.local/boat-ts`, together with a `binaries.sha256` file made by `sha256sum tailscale tailscaled`. Do not sign in on the template.
+
+## Persistent worker channel
+
+For repeated patch transfers and activity checks, install Node.js 22 or later on both machines. Set the following variable on the controller and in its sweep service. Use an absolute path to the trusted files bundled with this release.
+
+```sh
+export VM_POOL_CHANNEL_DIR="$PWD/docs/channel"
+```
+
+Allow the controller to reach the worker on TCP 3774 in your tailnet. T3 still uses TCP 3773. Do not expose either port publicly. Start a new job or reconnect an existing one and check `vm-pool channel JOB`. A ready channel reports `ready: true` and a request counter that includes internal checks.
+
+The controller keeps an ephemeral signing key in memory and sends the public key to the worker. The worker accepts one authenticated connection. It can check activity, generate a patch for the recorded checkout, calculate its digest and read blocks. It does not accept shell commands or arbitrary paths. Provider controls still handle machine identity, start, pause and deletion. The controller verifies the size and SHA-256 of every collected patch.
+
+When the channel is unavailable, the pool uses the normal provider transport. Reconnect to restore it. A pause or close ends the channel. To disable it for future jobs, unset the variable. Existing jobs can finish on the prior transport.

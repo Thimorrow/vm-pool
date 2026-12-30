@@ -218,6 +218,23 @@ class CliTest(unittest.TestCase):
         self.assertIn("prized patch", Path(saved["patch"]).read_text())
         self.assertEqual(saved["phase"], "paused")
 
+    def test_house_limits(self):
+        self.use_tailscale()
+        self.cli("start", "--cloud", "house", "@scratch", "-", "codex", code=2)
+        args = ("start", "--cloud", "house", "--no-login")
+        self.assertIn("scratch", self.cli(*args, "owner/project", "a"*40, "codex", code=1))
+        self.assertIn("one House", self.cli(*args, "@scratch", "-", "codex", "codex", code=1))
+        self.assertIn("VM_POOL_HOUSE_DRIVER", self.cli(*args, "@scratch", "-", "codex", code=1))
+
+    def test_channel_unavailable_uses_existing_transport(self):
+        self.use_tailscale()
+        self.env["VM_POOL_CHANNEL_DIR"] = str(self.root / "absent")
+        job = self.scratch()
+        self.assertFalse(self.cli("channel", job["job"])["ready"])
+        Path(job["checkout"], "test.txt").write_text("fallback patch")
+        self.assertIn("+fallback patch", Path(self.cli("collect", job["job"])["patch"]).read_text())
+        self.assertEqual(self.cli("close", job["job"])["result"], "deleted")
+
     def test_prized_limits(self):
         self.celesto()
         self.cli("start", "--cloud", "prized", "@scratch", "-", "codex", code=2)

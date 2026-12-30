@@ -89,6 +89,12 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
         if succeeded(out) { return .Ok(out.stdout) }
         return .Err(out.stdout)
     }
+    if sandbox.starts_with("house_") {
+        let reply = hs_call("exec",sandbox,"","",command,seconds)?
+        let output = text_at(reply,"stdout") ?? ""
+        if true_at(reply,"ok") { return .Ok(output) }
+        return .Err(output)
+    }
     if sandbox.starts_with("pz_sbx_") {
         let reply = pz_call("exec",sandbox,"","",command,seconds)?
         let output = text_at(reply,"stdout") ?? ""
@@ -123,10 +129,12 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
     if succeeded(output) && count_at(value, "exitCode") == .Some(0) { .Ok(stdout) } else { .Err(stdout) }
 }
 
+priv const WORKER_CMD: str = r##"umask 077; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_DIFF_OPTS GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; export GIT_TERMINAL_PROMPT=0 PATH="$HOME/.local/bin:$PATH"; exec "$HOME/.local/bin/vm-pool-worker" worker"##
+
 /// Runs one command of the native worker. `params` is a JSON object.
 pub fn worker(sandbox: str, verb: str, params: str, seconds: u64) -> std.json.Value
     needs { std.sys.Process } fails { Fault } {
-    let script = r##"umask 077; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_DIFF_OPTS GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; export GIT_TERMINAL_PROMPT=0 PATH="$HOME/.local/bin:$PATH"; exec "$HOME/.local/bin/vm-pool-worker" worker"##
+    let script = WORKER_CMD
     let data = quote(params)
     match remote(sandbox, "$script $verb $data", seconds)? {
         .Ok(stdout) => {
@@ -140,6 +148,25 @@ pub fn worker(sandbox: str, verb: str, params: str, seconds: u64) -> std.json.Va
             let value = parse(stdout, "worker $verb")?
             let detail = text_at(value, "error") ?? "unknown error"
             fail Fault { message: "worker $verb failed: $detail" }
+        },
+    }
+}
+
+/// Return the descriptor and first chunk together. Verification stays on the controller.
+pub fn worker_patch(sandbox: str, params: str, read: str) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let script = r##"set -eu
+meta=$(@CMD@ patch @PARAMS@) || { printf '%s' "$meta"; exit 1; }
+case "$(printf '%s' "$meta" | jq -er .size)" in
+0) printf '%s' "$meta";;
+*) chunk=$(@CMD@ read @READ@) || { printf '%s' "$chunk"; exit 1; }
+   printf '%s\n%s\n' "$meta" "$chunk" | jq -cs '.[0] + {data:.[1].data}';;
+esac"##.replace("@CMD@",WORKER_CMD).replace("@READ@",quote(read)).replace("@PARAMS@",quote(params))
+    match remote(sandbox,script,600)? {
+        .Ok(stdout) => parse(stdout,"patch and first chunk")?,
+        .Err(stdout) => {
+            let result = parse(stdout,"worker patch")?
+            let detail = text_at(result,"error") ?? "patch export failed"
+            fail Fault {message:"worker patch failed: $detail"}
         },
     }
 }

@@ -3,13 +3,18 @@ umask 077
 if test -x ~/.local/bin/vm-pool-worker && test -x ~/.local/bin/t3 && command -v sqlite3 >/dev/null; then exit 0; fi
 mkdir -p ~/.local/bin
 cd "$(mktemp -d)"
-curl -fsSL https://t3.codes/install.sh -o t3.sh
-T3CODE_VERSION=0.1.18-nightly.20261223.6670 sh t3.sh
+(curl -fsSL https://t3.codes/install.sh -o t3.sh &&
+T3CODE_VERSION=0.1.18-nightly.20261223.6670 sh t3.sh) & install_t3=$!
 curl -fsSL https://github.com/Thimorrow/vm-pool/releases/download/v0.5.0/vm-pool-linux-x86_64.tar.gz -o vm.tar.gz
 echo '96f1cdc805caef7e166c76e5c5ef59d3253a5fff5ed2c87137bbc53e2eb07bb9  vm.tar.gz' | sha256sum -c -
 tar -xOzf vm.tar.gz vm-pool > worker
 chmod 700 worker
 mv worker ~/.local/bin/vm-pool-worker
+# Populate the verified Tailscale cache while T3 installs, without starting a daemon.
+~/.local/bin/vm-pool-worker worker tailscale_install '{}' >/dev/null &
+cache_ts=$!
+wait "$install_t3"
+wait "$cache_ts"
 if ! command -v sqlite3 >/dev/null; then
   cat > ~/.local/bin/sqlite3 <<'SQL'
 #!/usr/bin/env python3
