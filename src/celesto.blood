@@ -1,0 +1,169 @@
+/// Temporary, login-free Celesto workers. A setup script prepares each new computer, because
+/// Celesto builds custom templates only for paid accounts.
+namespace vm_pool
+
+priv const CELESTO_SIZE: str = "standard"
+priv const CELESTO_TEMPLATE: str = "coding-agent"
+/// Longest command that Celesto accepts. The setup script must finish within it.
+priv const CELESTO_SECONDS: u64 = 300
+
+@derive(std.Json)
+priv struct CeCommand { command: str, timeout: u64 }
+
+pub fn ce_id(id: str) -> bool { id.starts_with("cmp_") && is_name(id,"_") }
+
+/// Calls the Celesto API and returns the HTTP status and the answer.
+/// The key and the body go through stdin, so that no process list shows them.
+priv fn ce_api(method: str, path: str, body: str, once: str, seconds: u64) -> (str,std.json.Value)
+    needs { std.sys.Process } fails { Fault } {
+    let script = r##"key=${CELESTO_API_KEY:-$(sed -n 's/.*"api_key": *"\([^"]*\)".*/\1/p' "$HOME/.celesto/credentials")}
+case $key in ''|*[!A-Za-z0-9_.-]*) echo "no API key; run celesto auth login" >&2; exit 3;; esac
+{ printf 'header = "Authorization: Bearer %s"\n' "$key"; cat; } | exec curl -q -sS --max-time "$3" -K - -X "$1" -w '\n%{http_code}' "https://api.celesto.ai/v1/computers$2""##
+    let options = ""
+    if !once.is_empty() { options = "header = \"Idempotency-Key: $once\"\n" }
+    if !body.is_empty() {
+        let escaped = body.replace("\\","\\\\").replace("\"","\\\"")
+        options = "${options}header = \"Content-Type: application/json\"\ndata = \"$escaped\"\n"
+    }
+    let output = run(["/bin/sh","-c",script,"vm-pool",method.clone(),path.clone(),"$seconds"],seconds+15,.Some(options))?
+    if !succeeded(output) {
+        let detail = output.stderr.trim().clone()
+        fail Fault {message:"Celesto API: $detail"}
+    }
+    let at = output.stdout.rfind("\n") ?? 0
+    let status = output.stdout[at..output.stdout.len()].trim().clone()
+    let text = output.stdout[0..at].trim().clone()
+    (status,if text.is_empty() { .Null } else { parse(text,"Celesto API")? })
+}
+
+priv fn ce_detail(status: str, reply: std.json.Value) -> str {
+    let detail = text_at(reply,"detail") ?? match reply.get_view("detail") {
+        .Some(v) => text_at(v,"message") ?? text_at(v,"error_code") ?? "no detail",
+        .None => "no detail",
+    }
+    "$detail (HTTP $status)"
+}
+
+priv fn ce_ok(status: str) -> bool { status.starts_with("2") }
+
+/// Returns the setup script before a computer is paid for.
+priv fn ce_setup() -> str needs { std.sys.Env, std.sys.Fs } fails { Fault } {
+    let path = need(std.sys.Env.var("VM_POOL_CELESTO_SETUP"),"VM_POOL_CELESTO_SETUP")?
+    let script = std.sys.Fs.read_text(path) catch { _ => fail Fault {message:"cannot read the Celesto setup script $path"} }
+    if script.is_empty() || script.len() > 65536 { fail Fault {message:"unexpected size of the Celesto setup script $path"} }
+    script
+}
+
+pub fn ce_plan() needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Fault } {
+    let _ = ce_setup()?
+    let (status,reply) = ce_api("GET","","","",30)?
+    if !ce_ok(status) {
+        let detail = ce_detail(status,reply)
+        fail Fault {message:"cannot use Celesto: $detail"}
+    }
+}
+
+pub fn ce_state(job: Job, config: Config) -> str needs { std.sys.Process } fails { Fault } {
+    let id = need(job.sandbox,"Celesto computer")?
+    if !ce_id(id) || job.pool != config.pool { fail Fault {message:"invalid Celesto computer ID"} }
+    let (status,box) = ce_api("GET","/$id","","",30)?
+    if status == "404" { fail Fault {message:"Celesto computer $id does not exist",gone:true} }
+    if !ce_ok(status) {
+        let detail = ce_detail(status,box)
+        fail Fault {message:"cannot inspect Celesto computer $id: $detail"}
+    }
+    // Celesto has no labels. The ID itself comes from our own create request.
+    if text_at(box,"id") != .Some(id.clone()) || text_at(box,"size_id") != .Some(CELESTO_SIZE)
+        || text_at(box,"template_id") != .Some(CELESTO_TEMPLATE) {
+        fail Fault {message:"Celesto ownership check failed for $id"}
+    }
+    let state = text_at(box,"status") ?? "unknown"
+    if state == "deleted" || state == "deleting" { fail Fault {message:"Celesto computer $id does not exist",gone:true} }
+    // The pool reserves "running" for a busy Boat agent.
+    if state == "running" { "idle" } else if state == "lost" { "error" } else { state }
+}
+
+/// Creates the computer of a job. Repeating it returns the same computer, also after a lost reply.
+/// False means that Celesto refused, so that nothing was created.
+pub fn ce_find(mut job: Job) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Fault } {
+    let body = "{\"size_id\":\"$CELESTO_SIZE\",\"template_id\":\"$CELESTO_TEMPLATE\"}"
+    let (status,reply) = ce_api("POST","",body,job.job,60)?
+    if status.starts_with("4") {
+        job.error = .Some("Celesto refused: ${ce_detail(status,reply)}")
+        return false
+    }
+    let id = text_at(reply,"id") ?? ""
+    if !ce_ok(status) || !ce_id(id) { fail Fault {message:"Celesto creation unconfirmed (HTTP $status); run: vm-pool reconnect ${job.job}"} }
+    job.sandbox = .Some(id)
+    job.save()?
+    true
+}
+
+pub fn ce_create(mut job: Job) needs { Machine } fails { Fault } {
+    let found = ce_find(mut job) catch {
+        // The request can have succeeded. The same key never creates a second computer.
+        _ => { sleep_ms(3000); ce_find(mut job)? },
+    }
+    if !found { fail Fault {message:(job.error ?? "Celesto refused").clone()} }
+}
+
+priv fn ce_exec(id: str, command: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    if !ce_id(id) { fail Fault {message:"invalid Celesto computer ID"} }
+    let limit = if seconds > CELESTO_SECONDS { CELESTO_SECONDS } else { seconds }
+    let (status,reply) = ce_api("POST","/$id/exec",std.json.encode(CeCommand {command:command.clone(),timeout:limit}),"",limit+30)?
+    if !ce_ok(status) {
+        let detail = ce_detail(status,reply)
+        fail Fault {message:"Celesto command failed: $detail"}
+    }
+    reply
+}
+
+/// Celesto runs commands as root. The worker is a normal user.
+priv fn as_worker(command: str) -> str {
+    "cd /home/user && exec runuser -u user -- env HOME=/home/user USER=user bash -c ${quote(command)}"
+}
+
+pub fn ce_remote(id: str, command: str, seconds: u64) -> Result<str,str> needs { std.sys.Process } fails { Fault } {
+    let reply = ce_exec(id,as_worker(command),seconds)?
+    let stdout = text_at(reply,"stdout") ?? ""
+    if count_at(reply,"exit_code") == .Some(0) { .Ok(stdout) } else { .Err(stdout) }
+}
+
+/// Starts a process that outlives the call.
+pub fn ce_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    let inner = quote(as_worker("set -e; $command"))
+    let reply = ce_exec(id,"setsid nohup bash -c $inner >/dev/null 2>&1 </dev/null &",60)?
+    if count_at(reply,"exit_code") != .Some(0) { fail Fault {message:"Celesto background command failed"} }
+}
+
+/// Installs T3 and the worker on a new computer. Safe to repeat.
+pub fn ce_prepare(id: str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Fault } {
+    let marker = "/root/.vm-pool-ready"
+    if count_at(ce_exec(id,"test -e $marker",30)?,"exit_code") == .Some(0) { return }
+    let log = "/root/vm-pool-setup.log"
+    let script = quote(ce_setup()?)
+    let reply = ce_exec(id,"bash -c $script >$log 2>&1 && touch $marker || { tail -c 600 $log; exit 1; }",CELESTO_SECONDS)?
+    if count_at(reply,"exit_code") != .Some(0) {
+        let detail = (text_at(reply,"stdout") ?? "").trim().clone()
+        fail Fault {message:"Celesto setup failed: $detail"}
+    }
+}
+
+pub fn ce_action(job: Job, config: Config, action: str) needs { std.sys.Clock, std.sys.Process } fails { Fault } {
+    let state = ce_state(job,config)?
+    if action == "stop" && state == "stopped" { return }
+    let id = need(job.sandbox,"Celesto computer")?
+    // Stopping cuts the power, so write everything to the disk first.
+    if action == "stop" && count_at(ce_exec(id,"sync",60)?,"exit_code") != .Some(0) { fail Fault {message:"cannot flush the disk of $id"} }
+    let (status,reply) = if action == "delete" { ce_api("DELETE","/$id","","",60)? } else { ce_api("POST","/$id/$action","","",60)? }
+    if !ce_ok(status) {
+        let detail = ce_detail(status,reply)
+        fail Fault {message:"Celesto $action unconfirmed for $id: $detail"}
+    }
+    if action != "stop" { return }
+    let limit = deadline(60)
+    while ce_state(job,config)? != "stopped" {
+        if std.sys.Clock.now() > limit { fail Fault {message:"Celesto did not confirm that $id stopped"} }
+        sleep_ms(1000)
+    }
+}

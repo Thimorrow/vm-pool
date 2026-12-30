@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline stand-in for the Tailscale API and for reaching a worker through the tailnet."""
-import json, os, sys
+import json, os, re, shlex, socket, subprocess, sys
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -8,9 +8,57 @@ assert args[0] == "-q" and "SECRET" not in " ".join(args)
 url = args[-1]
 if url.startswith("http://127.0.0.1:"):
     os.execv("/usr/bin/curl", ["curl", *args])
-if url.startswith(("http://cubicle-job-", "http://anona-job-", "http://boat-job-", "http://heaven-job-", "http://instabox-job-")): print("200 100.64.0.9", end=""); raise SystemExit
+if url.startswith(("http://cubicle-job-", "http://anona-job-", "http://celesto-job-", "http://boat-job-", "http://heaven-job-", "http://instabox-job-")): print("200 100.64.0.9", end=""); raise SystemExit
 config = sys.stdin.read()
 with Path(os.environ["FAKE_ROOT"], "calls").open("a") as f: f.write(json.dumps(["curl", url]) + "\n")
+if url.startswith("https://api.celesto.ai/v1/computers"):
+    root, boat = Path(os.environ["FAKE_ROOT"]), Path(__file__).with_name("boat")
+    def reply(code, value): print(json.dumps(value) + "\n" + str(code), end=""); raise SystemExit
+    def run(*command): return subprocess.run(command, capture_output=True, text=True)
+    def show(name):
+        saved = json.loads((root / name / "box.json").read_text())
+        state = {"ready": "running", "archived": "stopped"}[saved["state"]]
+        return {"id": name, "status": state, "size_id": saved.get("size", "standard"), "template_id": "coding-agent"}
+    assert 'header = "Authorization: Bearer cel_SECRET"' in config
+    method = args[args.index("-X") + 1]
+    name, _, action = url.removeprefix("https://api.celesto.ai/v1/computers").strip("/").partition("/")
+    # curl removes the backslashes inside a quoted value.
+    data = [json.loads(re.sub(r"\\(.)", r"\1", line[8:-1])) for line in config.splitlines() if line.startswith('data = "')]
+    if not name and method == "GET": reply(200, {"computers": []})
+    if not name:
+        if (root / "empty").exists(): reply(402, {"detail": {"error_code": "trial_credit_depleted"}})
+        assert data == [{"size_id": "standard", "template_id": "coding-agent"}]
+        known = root / ("key-" + re.search('Idempotency-Key: ([a-z0-9-]+)"', config)[1])
+        if not known.exists():
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
+            name = f"cmp_{port}"
+            (root / name / ".local/bin").mkdir(parents=True)
+            (root / name / ".local/bin/t3").symlink_to(Path(__file__).with_name("worker-t3"))
+            (root / name / "box.json").write_text(json.dumps(dict(id=name, state="ready", labels={}, port=port)))
+            known.write_text(name)
+            if (root / "lose-reply").exists(): raise SystemExit(56)
+        reply(201, show(known.read_text()))
+    if not (root / name / "box.json").exists(): reply(404, {"detail": "not found"})
+    if method == "DELETE": (root / name / "box.json").unlink(); reply(200, {"status": "deleting"})
+    if method == "GET": reply(200, show(name))
+    if action in ("start", "stop"):
+        run(boat, "--json", "--no-update", {"start": "resume"}.get(action, action), name)
+        reply(200, show(name))
+    assert action == "exec" and data[0]["timeout"] <= 300
+    if show(name)["status"] != "running": reply(409, {"detail": "Computer is not running"})
+    command = data[0]["command"]
+    words = shlex.split(command)
+    detach = words[:4] == ["setsid", "nohup", "bash", "-c"]
+    if detach: words = shlex.split(words[4])
+    if "runuser" not in words:
+        done = run("bash", "-c", command.replace("/root/", f"{root / name}/root-"))
+        reply(200, {"exit_code": done.returncode, "stdout": done.stdout})
+    assert words[:11] == "cd /home/user && exec runuser -u user -- env HOME=/home/user USER=user".split()
+    command = words[-1]
+    done = run(boat, "--json", "--no-update", "exec", *(["--detach"] if detach else []), name, command)
+    result = json.loads(done.stdout)
+    reply(200, {"exit_code": result.get("exitCode", 0), "stdout": result.get("stdout", "")})
 if url.endswith("/oauth/token"):
     assert 'data = "client_id=id"' in config and 'data = "client_secret=SECRET"' in config
     print(json.dumps({"access_token": "token-SECRET" + "x" * 300}))

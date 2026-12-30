@@ -206,6 +206,61 @@ class CliTest(unittest.TestCase):
         self.box(job).unlink()
         self.assertEqual(self.cli("close", job["job"])["result"], "already gone")
 
+    def celesto(self):
+        (self.home / ".config/boat-pool/config.json").unlink()
+        path = self.home / "cloud.env"
+        path.write_text("TS_CLIENT_ID=id\nTS_CLIENT_SECRET=SECRET\nTS_TAILNET_ID=tn-1\n")
+        path.chmod(0o600)
+        self.cli("init", "--cloud", "celesto", "--tailscale", str(path))
+        setup = self.root / "setup.sh"
+        setup.write_text(f"echo \"it's\" >> '{self.root}/setups'")
+        self.env.update(CELESTO_API_KEY="cel_SECRET", VM_POOL_CELESTO_SETUP=str(setup))
+        return ("start", "--cloud", "celesto", "--no-login", "@scratch", "-", "codex")
+
+    def test_celesto_lifecycle(self):
+        args = self.celesto()
+        # The reply to the create request gets lost. Its repetition finds the same computer.
+        (self.root / "lose-reply").touch()
+        job = self.cli(*args)["jobs"][0]
+        name = job["job"]
+        self.assertEqual(len(list(self.root.glob("cmp_*"))), 1)
+        self.assertEqual(job["host"], f"celesto-{name}.tail1.ts.net")
+        # More than one chunk, because Celesto limits the output of a command to 1 MiB.
+        Path(job["checkout"], "file").write_text("celesto patch\n" * 60000)
+        self.cli("pause", name)
+        self.assertEqual(self.cli("reconnect", name)["environment"], job["environment"])
+        self.assertEqual((self.root / "setups").read_text(), "it's\n")
+        self.assertEqual(Path(self.cli("collect", name)["patch"]).read_text().count("+celesto patch"), 60000)
+        self.edit(self.box(job), size="xl")
+        self.cli("close", name, code=1)
+        self.assertTrue(self.box(job).exists())
+        self.edit(self.box(job), size="standard")
+        self.assertEqual(self.cli("close", name)["result"], "deleted")
+        self.assertFalse(self.box(job).exists())
+        # The stand-in for curl already checks its own arguments.
+        self.assertNotIn("SECRET", "".join(p.read_text() for p in self.jobs_dir().rglob("*") if p.is_file()))
+
+    def test_celesto_limits(self):
+        args = self.celesto()
+        self.cli("start", "--cloud", "celesto", "@scratch", "-", "codex", code=2)
+        self.cli(*args[:4], "owner/project", "a"*40, "codex", code=1)
+        (self.root / "empty").touch()
+        failed = self.cli(*args, code=1)
+        self.assertIn("trial_credit_depleted", failed["batch_error"])
+        self.assertEqual(self.cli("close", failed["jobs"][0]["job"])["result"], "never created")
+        self.env["VM_POOL_CELESTO_SETUP"] = "/missing"
+        self.cli(*args, code=1)
+        self.assertFalse(list(self.root.glob("cmp_*")))
+
+    def test_celesto_setup_retry(self):
+        args = self.celesto()
+        setup = Path(self.env["VM_POOL_CELESTO_SETUP"])
+        setup.write_text("echo broken mirror; false")
+        failed = self.cli(*args, code=1)["jobs"][0]
+        self.assertIn("broken mirror", failed["error"])
+        setup.write_text("true")
+        self.assertEqual(self.cli("reconnect", failed["job"])["phase"], "ready")
+
     def test_heaven_lifecycle(self):
         (self.home / ".config/boat-pool/config.json").unlink()
         self.cli("init", "--cloud", "heaven")

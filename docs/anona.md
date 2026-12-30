@@ -19,7 +19,7 @@ export VM_POOL_ANONA_TEMPLATE='t3-lean'
 vm-pool start --cloud anona --no-login @scratch - codex
 ```
 
-Record the job ID. Check the T3 environment, project and provider. Use the job ID for `pause`, `reconnect`, `collect` and `close`. Review the collected patch before closing. Close deletes the sandbox and its disk. The template stays.
+Record the job ID. Check the T3 environment, project and provider. Use the job ID for `pause`, `reconnect`, `collect` and `close`. Reconnect a paused worker before you collect or close it. Review the collected patch before closing. Close deletes the sandbox and its disk. The template stays.
 
 ## Limits
 
