@@ -47,6 +47,7 @@ pub struct Job {
     pub anona_template: str = ""
     pub house: bool = false
     pub prized: bool = false
+    pub quietrobot: bool = false
     pub celesto: bool = false
     pub promigence_snapshot: str = ""
     /// Paused once because its running time was nearly used up.
