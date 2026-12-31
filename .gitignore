@@ -12,3 +12,4 @@ dist/
 .blood/
 /vm-pool
 /boat-pool
+node_modules/

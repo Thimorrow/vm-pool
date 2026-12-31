@@ -99,6 +99,8 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             an_detach(sandbox,cmd)?
         } else if job.house {
             hs_detach(sandbox,cmd)?
+        } else if job.tangle {
+            tg_detach(sandbox,cmd)?
         } else if job.prized {
             pz_detach(sandbox,cmd)?
         } else if job.quietrobot {
@@ -119,7 +121,7 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             if remote(sandbox,alias,30)? is .Err(_) { fail Fault {message:"cannot link the Boat socket"} }
         }
     }
-    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.house { "house" } else if job.prized { "prized" } else if job.quietrobot { "quietrobot" } else if job.celesto { "celesto" } else if !job.promigence_snapshot.is_empty() { "promigence" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
+    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.house { "house" } else if job.tangle { "tangle" } else if job.prized { "prized" } else if job.quietrobot { "quietrobot" } else if job.celesto { "celesto" } else if !job.promigence_snapshot.is_empty() { "promigence" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
     let name = "$provider-${job.job}"
     if !true_at(worker(sandbox, "tailscale_signed_in", "{}", 60)?, "signed_in") {
         let suffix = hex_id(8)?
@@ -129,6 +131,8 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
         let body = "set -euC; umask 077; trap 'rm -f $distant' EXIT; cat > $distant; ~/.local/boat-ts/tailscale --socket=$$HOME/.local/boat-ts/tailscaled.sock up --auth-key=file:$distant --accept-dns=false --accept-routes=false --hostname=$name --timeout=45s >/dev/null"
         if job.house {
             let _ = hs_call("input",sandbox,job.pool,job.job,"$body\n$key",60)?
+        } else if job.tangle {
+            let _ = tg_call("input",sandbox,job.pool,job.job,"$body\n$key",60)?
         } else if job.prized {
             let _ = pz_call("input",sandbox,job.pool,job.job,"$body\n$key",60)?
         } else if job.quietrobot {

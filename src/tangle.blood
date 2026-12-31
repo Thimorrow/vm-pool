@@ -1,0 +1,48 @@
+/// Tangle scratch workers use the official Node.js SDK.
+namespace vm_pool
+
+pub fn tg_call(action: str, id: str, pool: str, job: str, input: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let script = r##"exec node "${VM_POOL_TANGLE_DRIVER:?set VM_POOL_TANGLE_DRIVER to docs/tangle/driver.mjs}" "$@""##
+    let result = run(["/bin/sh","-c",script,"tangle",action.clone(),id.clone(),pool.clone(),job.clone(),"$seconds"],seconds+75,.Some(input.clone()))?
+    if !succeeded(result) {
+        let detail = result.stderr.trim().clone()
+        fail Fault {message:"Tangle $action failed: $detail"}
+    }
+    parse(result.stdout,"Tangle")?
+}
+
+pub fn tg_state(job: Job, config: Config) -> (str,str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong Tangle pool"} }
+    let id = need(job.sandbox,"Tangle sandbox")?
+    let info = tg_call("state",id,job.pool,job.job,"",60)?
+    if true_at(info,"gone") { fail Fault {message:"Tangle sandbox $id is gone",gone:true} }
+    (text_at(info,"state") ?? "unknown",text_at(info,"until") ?? "")
+}
+
+/// Recovery must never create a new paid sandbox, even during close.
+pub fn tg_find(mut job: Job) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = tg_call("find","",job.pool,job.job,"",60)?
+    let id = text_at(info,"id") ?? ""
+    if id.is_empty() { return false }
+    if !id.starts_with("tangle_") || !is_name(id,"_-") { fail Fault {message:"invalid Tangle ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+    true
+}
+
+pub fn tg_create(mut job: Job) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = tg_call("create","",job.pool,job.job,"",120)?
+    let id = text_at(info,"id") ?? ""
+    if !id.starts_with("tangle_") || !is_name(id,"_-") { fail Fault {message:"invalid Tangle ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+}
+
+pub fn tg_action(job: Job, config: Config, action: str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong Tangle pool"} }
+    let _ = tg_call(action,need(job.sandbox,"Tangle sandbox")?,job.pool,job.job,"",120)?
+}
+
+pub fn tg_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    if !true_at(tg_call("detach",id,"","",command,60)?,"started") { fail Fault {message:"Tangle process did not start"} }
+}

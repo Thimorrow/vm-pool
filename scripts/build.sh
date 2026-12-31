@@ -14,5 +14,5 @@ ln -sf vm-pool dist/boat-pool
 ln -sf vm-pool dist/vm-pool-worker
 dist/vm-pool --help
 archive="vm-pool-$target.tar.gz"
-tar --exclude=__pycache__ --exclude="*.pyc" -czf "dist/$archive" -C dist vm-pool vm-pool-worker boat-pool -C .. LICENSE README.md AGENTS.md docs
+tar --exclude=node_modules --exclude=__pycache__ --exclude="*.pyc" -czf "dist/$archive" -C dist vm-pool vm-pool-worker boat-pool -C .. LICENSE README.md AGENTS.md docs
 (cd dist && shasum -a 256 "$archive" > "$archive.sha256")

@@ -4,7 +4,7 @@ namespace vm_pool
 priv const USAGE: str = """
 usage: vm-pool COMMAND
 
-Manage isolated T3 Code workers on Boat, Heaven, Cubicle, Anona, Celesto, Prized, Quiet Robot, House, Promigence and InstaBox. Results are JSON.
+Manage isolated T3 Code workers on Boat, Heaven, Cubicle, Anona, Celesto, Prized, Tangle, Quiet Robot, House, Promigence and InstaBox. Results are JSON.
 
   init --template BOX --environment NAME [--access LEVEL] [--tailscale FILE] [--force]
                                  write the private user configuration
@@ -16,8 +16,8 @@ Manage isolated T3 Code workers on Boat, Heaven, Cubicle, Anona, Celesto, Prized
   init --cloud quietrobot [--tailscale FILE]
   start --cloud quietrobot --no-login --api-only @scratch - PROVIDER...
   qr-exec JOB COMMAND            execute a command on an API-only Quiet Robot job
-  init --cloud cubicle|anona|celesto|prized|house|promigence --tailscale FILE
-  start --cloud cubicle|anona|celesto|prized|quietrobot|house|promigence --no-login @scratch - PROVIDER...
+  init --cloud cubicle|anona|celesto|prized|tangle|house|promigence --tailscale FILE
+  start --cloud cubicle|anona|celesto|prized|tangle|quietrobot|house|promigence --no-login @scratch - PROVIDER...
   start --cloud instabox @scratch - PROVIDER...
   pause JOB                      pause any worker except Boat
   start OWNER/REPO SHA PROVIDER...

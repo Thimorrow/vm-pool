@@ -95,6 +95,12 @@ pub fn remote(sandbox: str, command: str, seconds: u64) -> Result<str, str>
         if true_at(reply,"ok") { return .Ok(output) }
         return .Err(output)
     }
+    if sandbox.starts_with("tangle_") {
+        let reply = tg_call("exec",sandbox,"","",command,seconds)?
+        let output = text_at(reply,"stdout") ?? ""
+        if true_at(reply,"ok") { return .Ok(output) }
+        return .Err(output)
+    }
     if sandbox.starts_with("pz_sbx_") {
         let reply = pz_call("exec",sandbox,"","",command,seconds)?
         let output = text_at(reply,"stdout") ?? ""

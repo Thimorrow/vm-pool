@@ -206,6 +206,26 @@ class CliTest(unittest.TestCase):
         self.box(job).unlink()
         self.assertEqual(self.cli("close", job["job"])["result"], "already gone")
 
+    def test_tangle_lifecycle(self):
+        self.use_tailscale()
+        self.env["VM_POOL_TANGLE_DRIVER"] = str(HERE / "bin/tangle-driver.mjs")
+        args = ("start", "--cloud", "tangle", "--no-login", "@scratch", "-", "codex")
+        job = self.cli(*args)["jobs"][0]
+        self.assertTrue(job["sandbox"].startswith("tangle_"))
+        self.assertTrue(job["tangle"])
+        Path(job["checkout"], "file").write_text("tangle patch")
+        self.assertEqual(self.cli("pause", job["job"])["phase"], "paused")
+        self.assertEqual(self.cli("reconnect", job["job"])["phase"], "ready")
+        patch = Path(self.cli("collect", job["job"])["patch"])
+        self.assertIn("tangle patch", patch.read_text())
+        self.assertEqual(self.cli("close", job["job"])["result"], "deleted")
+
+    def test_tangle_limits(self):
+        args = ("start", "--cloud", "tangle")
+        self.cli(*args, "@scratch", "-", "codex", code=2)
+        self.assertIn("scratch", self.cli(*args, "--no-login", "owner/project", "a"*40, "codex", code=1))
+        self.assertIn("Tailscale", self.cli(*args, "--no-login", "@scratch", "-", "codex", code=1))
+
     def test_prized_deadline(self):
         self.use_tailscale()
         self.env["VM_POOL_PRIZED_DRIVER"] = str(HERE / "bin/prized-driver.py")

@@ -22,7 +22,7 @@ if action in ("create", "create-free"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    name = f"qr_sbx_{port}"
+    name = f"tangle_{port}" if os.getenv("FAKE_TANGLE") else f"qr_sbx_{port}"
     home = root / name
     (home / ".local/bin").mkdir(parents=True)
     (home / ".local/bin/t3").symlink_to(boat.with_name("worker-t3"))
