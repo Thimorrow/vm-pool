@@ -14,6 +14,8 @@ API = "https://api.kookabox.dev/v1"
 IMAGE = "coding-agents"
 # A box that everyone forgot stops after this long. A sweep extends busy ones.
 SESSION = 4 * 3600
+# The longest a free account may choose. Commands count as use, so sweeps keep a busy worker awake.
+SLEEP = 3600
 ID = r"[a-f0-9]{6,64}"
 
 
@@ -76,11 +78,10 @@ def find(pool, job):
 
 
 def create(pool, job):
-    # Never sleep on its own: an agent that waits for its model looks unused.
     box = request("POST", "/boxes", dict(
         name="vm-pool-" + job, image=IMAGE, resources={**size(), "disk_mb": 2560},
         metadata={"pool": pool, "job": job}, private_previews=True,
-        sleep_after_seconds=0, timeout_seconds=SESSION, on_timeout="stop"), timeout=200)
+        sleep_after_seconds=SLEEP, timeout_seconds=SESSION, on_timeout="stop"), timeout=200)
     if not re.fullmatch(ID, box["id"]):
         sys.exit("Unexpected KookaBox box ID")
     return {"id": "kb_" + box["id"]}
@@ -105,14 +106,19 @@ def resume(path, status):
     return {}
 
 
-def pause(path, status):
-    if status == "running":
+def pause(path, box):
+    if box["status"] == "running":
         box = request("POST", path + "/pause", timeout=200)
-        if not box.get("programs_saved"):
-            # No room to save the memory: such a box is billed like a running one. Keep the files only.
+    if box["status"] == "paused" and not box.get("programs_saved"):
+        # No room to save the memory: such a box is billed like a running one. Keep the files only.
+        try:
             box = request("POST", path + "/stop", timeout=200)
-        if box["status"] not in ("paused", "stopped"):
-            sys.exit("KookaBox pause not confirmed")
+        except (SystemExit, OSError):
+            # Run again, so that the pool sees an unfinished pause and the next sweep repeats it.
+            request("POST", path + "/resume", timeout=200)
+            sys.exit("KookaBox could not stop the box; it runs again")
+    if box["status"] not in ("paused", "sleeping", "stopped"):
+        sys.exit("KookaBox pause not confirmed")
     return {}
 
 
@@ -217,7 +223,7 @@ def main(action, ref, pool, job, seconds):
     if action == "resume":
         return resume(path, box["status"])
     if action == "pause":
-        return pause(path, box["status"])
+        return pause(path, box)
     # A command would wake a sleeping box and start billing it.
     if box["status"] != "running":
         sys.exit("KookaBox box is not running")

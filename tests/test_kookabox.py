@@ -41,7 +41,7 @@ class KookaBoxTest(unittest.TestCase):
         self.assertEqual(self.call("create"), {"id": "kb_a1b2c3d4e5f6"})
         self.assertEqual(self.request.call_args.args[:2], ("POST", "/boxes"))
         data = self.request.call_args.args[2]
-        self.assertEqual((data["sleep_after_seconds"], data["on_timeout"]), (0, "stop"))
+        self.assertEqual((data["sleep_after_seconds"], data["on_timeout"]), (3600, "stop"))
         self.assertTrue(data["private_previews"])
         self.assertNotIn("secrets", data)
         self.request.return_value = {"data": [self.box, dict(self.box, metadata={})]}
@@ -86,6 +86,17 @@ class KookaBoxTest(unittest.TestCase):
         self.call("pause")
         self.assertEqual(self.request.call_args.args, ("POST", BOX + "/pause"))
         self.request.side_effect = [self.box, dict(self.box, status="paused"), dict(self.box, status="stopped")]
+        self.call("pause")
+        self.assertEqual(self.request.call_args.args, ("POST", BOX + "/stop"))
+
+    def test_failed_stop_leaves_the_pause_to_the_next_sweep(self):
+        unsaved = dict(self.box, status="paused")
+        broken = HTTPError(driver.API, 502, "broken", {}, None)
+        self.request.side_effect = [self.box, unsaved, broken, self.box]
+        with self.assertRaisesRegex(SystemExit, "runs again"):
+            self.call("pause")
+        self.assertEqual(self.request.call_args.args, ("POST", BOX + "/resume"))
+        self.request.side_effect = [unsaved, dict(self.box, status="stopped")]
         self.call("pause")
         self.assertEqual(self.request.call_args.args, ("POST", BOX + "/stop"))
 

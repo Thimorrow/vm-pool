@@ -22,10 +22,12 @@ export VM_POOL_KOOKABOX_CPU=2
 export VM_POOL_KOOKABOX_MEMORY_MB=4096
 ```
 
-A free account can run boxes with 2 GB of memory in total, so one worker of the usual size at a time. A paused worker does not count towards the memory, but its disk does. See [limits](https://docs.kookabox.dev/good-to-know/limits). The pool reports a refused start and does not try a smaller size.
+A free account can run boxes with 2 GB of memory in total, so one worker of the usual size at a time. A worker that the pool paused does not count towards the memory, because its programs are saved to disk or the box is stopped. Its disk still counts. See [limits](https://docs.kookabox.dev/good-to-know/limits). The pool reports a refused start and does not try a smaller size.
 
 ## Pausing and cost
 
 A paused box keeps its files and usually its running programs. If the server has no room to save the programs, the pool stops the box instead, so that it is not billed as running, and `reconnect` starts T3 again.
+
+A box falls asleep after an hour without use, which works like a pause. An agent that waits for its model does not count as use, but the checks of a sweep do, so [run the background service](../README.md#pause-and-resume) for long jobs. Use `reconnect` to wake a sleeping worker.
 
 Each session lasts four hours, and a sweep starts a new one while the agent is busy. At the time limit the box stops and keeps its files; it is not deleted. Running boxes are free during the open beta and will be billed later. See [pricing](https://kookabox.dev/pricing). Close jobs when finished to release storage.
