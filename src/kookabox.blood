@@ -1,0 +1,48 @@
+/// KookaBox IDs are plain hex. Prefix them in local state only.
+namespace vm_pool
+
+pub fn kb_call(action: str, id: str, pool: str, job: str, input: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let script = r##"exec python3 -I "${VM_POOL_KOOKABOX_DRIVER:?set VM_POOL_KOOKABOX_DRIVER to docs/kookabox/driver.py}" "$@""##
+    let result = run(["/bin/sh","-c",script,"kookabox",action.clone(),id.clone(),pool.clone(),job.clone(),"$seconds"],seconds+75,.Some(input.clone()))?
+    if !succeeded(result) {
+        let detail = result.stderr.trim().clone()
+        fail Fault {message:"KookaBox $action failed: $detail"}
+    }
+    parse(result.stdout,"KookaBox")?
+}
+
+pub fn kb_state(job: Job, config: Config) -> (str,str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong KookaBox pool"} }
+    let id = need(job.sandbox,"KookaBox box")?
+    let info = kb_call("state",id,job.pool,job.job,"",60)?
+    if true_at(info,"gone") { fail Fault {message:"KookaBox box $id is gone",gone:true} }
+    (text_at(info,"state") ?? "unknown",text_at(info,"until") ?? "")
+}
+
+/// Recovery must never create a new paid box, even during close.
+pub fn kb_find(mut job: Job) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = kb_call("find","",job.pool,job.job,"",60)?
+    let id = text_at(info,"id") ?? ""
+    if id.is_empty() { return false }
+    if !id.starts_with("kb_") || !is_name(id,"_") { fail Fault {message:"invalid KookaBox ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+    true
+}
+
+pub fn kb_create(mut job: Job) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = kb_call("create","",job.pool,job.job,"",220)?
+    let id = text_at(info,"id") ?? ""
+    if !id.starts_with("kb_") || !is_name(id,"_") { fail Fault {message:"invalid KookaBox ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+}
+
+pub fn kb_action(job: Job, config: Config, action: str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong KookaBox pool"} }
+    let _ = kb_call(action,need(job.sandbox,"KookaBox box")?,job.pool,job.job,"",220)?
+}
+
+pub fn kb_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    if !true_at(kb_call("detach",id,"","",command,60)?,"started") { fail Fault {message:"KookaBox process did not start"} }
+}

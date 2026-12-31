@@ -103,6 +103,8 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             pz_detach(sandbox,cmd)?
         } else if job.quietrobot {
             qr_detach(sandbox,cmd)?
+        } else if job.kookabox {
+            kb_detach(sandbox,cmd)?
         } else if job.celesto {
             ce_detach(sandbox,cmd)?
         } else if !job.promigence_snapshot.is_empty() {
@@ -119,7 +121,7 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             if remote(sandbox,alias,30)? is .Err(_) { fail Fault {message:"cannot link the Boat socket"} }
         }
     }
-    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.house { "house" } else if job.prized { "prized" } else if job.quietrobot { "quietrobot" } else if job.celesto { "celesto" } else if !job.promigence_snapshot.is_empty() { "promigence" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
+    let provider = if !job.cubicle_snapshot.is_empty() { "cubicle" } else if !job.anona_template.is_empty() { "anona" } else if job.house { "house" } else if job.prized { "prized" } else if job.quietrobot { "quietrobot" } else if job.kookabox { "kookabox" } else if job.celesto { "celesto" } else if !job.promigence_snapshot.is_empty() { "promigence" } else if job.instabox { "instabox" } else if !job.heaven_project.is_empty() { "heaven" } else { "boat" }
     let name = "$provider-${job.job}"
     if !true_at(worker(sandbox, "tailscale_signed_in", "{}", 60)?, "signed_in") {
         let suffix = hex_id(8)?
@@ -133,6 +135,8 @@ pub fn join_tailnet(job: Job, sandbox: str, path: str) -> Node needs { Machine }
             let _ = pz_call("input",sandbox,job.pool,job.job,"$body\n$key",60)?
         } else if job.quietrobot {
             let _ = qr_call("input",sandbox,job.pool,job.job,"$body\n$key",60)?
+        } else if job.kookabox {
+            let _ = kb_call("input",sandbox,job.pool,job.job,"$body\n$key",60)?
         } else if job.celesto {
             // Its exec has no stdin. The key stays out of local process lists and works only once.
             if remote(sandbox,"printf %s ${quote(key)} | bash -c ${quote(body)}",60)? is .Err(_) { fail Fault {message:"Tailscale sign-in failed on celesto"} }

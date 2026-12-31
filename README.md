@@ -13,7 +13,7 @@ Both workers fetch the same commit from GitHub. `start` launches T3 Code on each
 
 Already using Boat? Give your coding agent [AGENTS.md](AGENTS.md) and ask it to try one scratch worker, show you the patch and close the worker.
 
-Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md), [Prized](docs/prized.md), [House](docs/house.md), [Promigence](docs/promigence.md) and [Quiet Robot](docs/quietrobot.md) workers support login-free scratch jobs over Tailscale. Quiet Robot also supports [API-only jobs on Free](docs/quietrobot.md#api-only-jobs).
+Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md), [Prized](docs/prized.md), [House](docs/house.md), [Promigence](docs/promigence.md), [Quiet Robot](docs/quietrobot.md) and [KookaBox](docs/kookabox.md) workers support login-free scratch jobs over Tailscale. Quiet Robot also supports [API-only jobs on Free](docs/quietrobot.md#api-only-jobs).
 
 Use the optional [persistent worker channel](docs/tailscale.md#persistent-worker-channel) to reuse one Tailscale connection for activity checks and patch transfers.
 
@@ -33,7 +33,7 @@ The build produces a checksummed archive with a `boat-pool` compatibility symlin
 
 ## Install the worker
 
-The pool runs the same native Blood program on the controller and on Linux. [Install the Linux build](docs/worker.md) as `~/.local/bin/vm-pool-worker` on each dedicated machine or template before starting jobs. Upgrade older templates first. Python 3 is required for the Prized, House and Quiet Robot controllers and offline tests.
+The pool runs the same native Blood program on the controller and on Linux. [Install the Linux build](docs/worker.md) as `~/.local/bin/vm-pool-worker` on each dedicated machine or template before starting jobs. Upgrade older templates first. Python 3 is required for the Prized, House, Quiet Robot and KookaBox controllers and offline tests.
 
 ## First run on Heaven
 

@@ -277,6 +277,38 @@ class CliTest(unittest.TestCase):
         self.assertIn("scratch", self.cli(*args, "owner/project", "a"*40, "codex", code=1))
         self.assertIn("VM_POOL_QUIETROBOT_DRIVER", self.cli(*args, "@scratch", "-", "codex", code=1))
 
+    def kookabox(self):
+        self.use_tailscale()
+        self.env["VM_POOL_KOOKABOX_DRIVER"] = str(HERE / "bin/kookabox-driver.py")
+        args = ("start", "--cloud", "kookabox", "--no-login", "@scratch", "-", "codex")
+        job = self.cli(*args)["jobs"][0]
+        self.assertTrue(job["sandbox"].startswith("kb_"))
+        return job
+
+    def test_kookabox_pause_reconnect_close(self):
+        job = self.kookabox()
+        Path(job["checkout"], "file").write_text("kookabox patch")
+        self.assertEqual(self.cli("pause", job["job"])["phase"], "paused")
+        self.assertEqual(self.cli("reconnect", job["job"])["phase"], "ready")
+        patch = Path(self.cli("collect", job["job"])["patch"])
+        self.assertIn("kookabox patch", patch.read_text())
+        self.assertEqual(self.cli("close", job["job"])["result"], "deleted")
+
+    def test_kookabox_only_busy_workers_are_extended(self):
+        job = self.kookabox()
+        (self.root / "expiry").write_text(self.ago(minutes=-9))
+        self.assertEqual(self.sweep(), {})
+        self.sql(job, "INSERT INTO orchestration_v2_projection_provider_turns VALUES ('running')")
+        self.assertEqual(self.sweep(), {job["job"]: "extended"})
+        self.assertEqual((self.root / "extended").read_text(), job["sandbox"])
+
+    def test_kookabox_limits(self):
+        self.use_tailscale()
+        self.cli("start", "--cloud", "kookabox", "@scratch", "-", "codex", code=2)
+        args = ("start", "--cloud", "kookabox", "--no-login")
+        self.assertIn("scratch", self.cli(*args, "owner/project", "a"*40, "codex", code=1))
+        self.assertIn("VM_POOL_KOOKABOX_DRIVER", self.cli(*args, "@scratch", "-", "codex", code=1))
+
     def test_house_limits(self):
         self.use_tailscale()
         self.cli("start", "--cloud", "house", "@scratch", "-", "codex", code=2)
