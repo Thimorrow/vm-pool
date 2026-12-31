@@ -1,0 +1,48 @@
+/// Quiet Robot also uses sbx_ IDs. Prefix them in local state only.
+namespace vm_pool
+
+pub fn qr_call(action: str, id: str, pool: str, job: str, input: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let script = r##"exec python3 -I "${VM_POOL_QUIETROBOT_DRIVER:?set VM_POOL_QUIETROBOT_DRIVER to docs/quietrobot/driver.py}" "$@""##
+    let result = run(["/bin/sh","-c",script,"quietrobot",action.clone(),id.clone(),pool.clone(),job.clone(),"$seconds"],seconds+75,.Some(input.clone()))?
+    if !succeeded(result) {
+        let detail = result.stderr.trim().clone()
+        fail Fault {message:"Quiet Robot $action failed: $detail"}
+    }
+    parse(result.stdout,"Quiet Robot")?
+}
+
+pub fn qr_state(job: Job, config: Config) -> (str,str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong Quiet Robot pool"} }
+    let id = need(job.sandbox,"Quiet Robot sandbox")?
+    let info = qr_call("state",id,job.pool,job.job,"",60)?
+    if true_at(info,"gone") { fail Fault {message:"Quiet Robot sandbox $id is gone",gone:true} }
+    (text_at(info,"state") ?? "unknown",text_at(info,"until") ?? "")
+}
+
+/// Recovery must never create a new paid sandbox, even during close.
+pub fn qr_find(mut job: Job) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = qr_call("find","",job.pool,job.job,"",60)?
+    let id = text_at(info,"id") ?? ""
+    if id.is_empty() { return false }
+    if !id.starts_with("qr_sbx_") || !is_name(id,"_") { fail Fault {message:"invalid Quiet Robot ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+    true
+}
+
+pub fn qr_create(mut job: Job) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
+    let info = qr_call("create","",job.pool,job.job,"",220)?
+    let id = text_at(info,"id") ?? ""
+    if !id.starts_with("qr_sbx_") || !is_name(id,"_") { fail Fault {message:"invalid Quiet Robot ID"} }
+    job.sandbox = .Some(id)
+    job.save()?
+}
+
+pub fn qr_action(job: Job, config: Config, action: str) needs { std.sys.Process } fails { Fault } {
+    if job.pool != config.pool { fail Fault {message:"wrong Quiet Robot pool"} }
+    let _ = qr_call(action,need(job.sandbox,"Quiet Robot sandbox")?,job.pool,job.job,"",220)?
+}
+
+pub fn qr_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
+    if !true_at(qr_call("detach",id,"","",command,60)?,"started") { fail Fault {message:"Quiet Robot process did not start"} }
+}

@@ -46,8 +46,12 @@ priv fn sweep_job(mut job: Job, config: Config) -> str needs { Machine } fails {
         }
     } else if job.launched && !until.is_empty() && older_than(until, -600) {
         if activity(job)? is .Busy(_) {
-            check_time(boat(["limits", "--all"], 120)?, TTL)?
-            boat(["extend", need(job.sandbox, "sandbox")?, "--ttl", "$TTL"], 120)?
+            if job.quietrobot {
+                qr_action(job, config, "extend")?
+            } else {
+                check_time(boat(["limits", "--all"], 120)?, TTL)?
+                boat(["extend", need(job.sandbox, "sandbox")?, "--ttl", "$TTL"], 120)?
+            }
             action = "extended"
         }
     }
@@ -68,7 +72,7 @@ priv fn sweep_job(mut job: Job, config: Config) -> str needs { Machine } fails {
     }
     // Boat reports "running" only while its own integrated agent works on a prompt.
     if owned(job, config)? == "running" { return action }
-    if !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || job.house || job.prized || job.celesto || !job.promigence_snapshot.is_empty() || job.instabox || !job.heaven_project.is_empty() {
+    if !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || job.house || job.prized || job.quietrobot || job.celesto || !job.promigence_snapshot.is_empty() || job.instabox || !job.heaven_project.is_empty() {
         park(mut job, config)?
         return "paused"
     }
@@ -109,7 +113,7 @@ pub fn sweep() -> Vec<Swept> needs { Machine } fails { Fault } {
         if !action.is_empty() { swept.push(Swept { job: job.job.clone(), action }) }
     }
     let root = state_dir()?
-    if config.template == "promigence-only" || config.template == "house-only" || config.template == "prized-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { return swept }
+    if config.template == "promigence-only" || config.template == "house-only" || config.template == "prized-only" || config.template == "quietrobot-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { return swept }
     let stamp = "$root/template-check"
     if older_than(std.sys.Fs.read_text(stamp) ?? "", TEMPLATE_CHECK_SECONDS) {
         // Written first: a failure must not resume the template again every minute.
@@ -140,7 +144,7 @@ priv fn stopped_and_saved(box: std.json.Value) -> bool {
 /// Starts the template for a moment when its snapshot is twelve days old, so that Boat keeps it.
 pub fn maintain() -> Maintained needs { Machine } fails { Fault } {
     let config = load_config()?
-    if config.template == "promigence-only" || config.template == "house-only" || config.template == "prized-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "maintain requires a Boat template" } }
+    if config.template == "promigence-only" || config.template == "house-only" || config.template == "prized-only" || config.template == "quietrobot-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "maintain requires a Boat template" } }
     let id = config.template.clone()
     let guard = pool_lock()?
     defer std.sys.Fs.close_quiet(move guard)

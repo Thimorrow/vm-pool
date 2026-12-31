@@ -218,6 +218,49 @@ class CliTest(unittest.TestCase):
         self.assertIn("prized patch", Path(saved["patch"]).read_text())
         self.assertEqual(saved["phase"], "paused")
 
+    def quietrobot(self):
+        self.use_tailscale()
+        self.env["VM_POOL_QUIETROBOT_DRIVER"] = str(HERE / "bin/quietrobot-driver.py")
+        args = ("start", "--cloud", "quietrobot", "--no-login", "@scratch", "-", "codex")
+        job = self.cli(*args)["jobs"][0]
+        self.assertTrue(job["sandbox"].startswith("qr_sbx_"))
+        return job
+
+    def test_quietrobot_pause_reconnect_close(self):
+        job = self.quietrobot()
+        Path(job["checkout"], "file").write_text("quietrobot patch")
+        self.assertEqual(self.cli("pause", job["job"])["phase"], "paused")
+        self.assertEqual(self.cli("reconnect", job["job"])["phase"], "ready")
+        patch = Path(self.cli("collect", job["job"])["patch"])
+        self.assertIn("quietrobot patch", patch.read_text())
+        self.assertEqual(self.cli("close", job["job"])["result"], "deleted")
+
+    def test_quietrobot_channel_runs_on_the_worker(self):
+        channel = self.root / "channel"
+        channel.mkdir()
+        (channel / "channel.cjs").write_text('if (process.argv[2] === "launch") console.log("k".repeat(60))')
+        (channel / "worker-channel.cjs").write_text("// WORKER_CHANNEL")
+        self.env["VM_POOL_CHANNEL_DIR"] = str(channel)
+        self.quietrobot()
+        calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
+        started = [call for call in calls if "WORKER_CHANNEL" in call[-1]]
+        self.assertEqual([call[:2] for call in started], [["exec", "--detach"]])
+
+    def test_quietrobot_only_busy_workers_are_extended(self):
+        job = self.quietrobot()
+        (self.root / "expiry").write_text(self.ago(minutes=-9))
+        self.assertEqual(self.sweep(), {})
+        self.sql(job, "INSERT INTO orchestration_v2_projection_provider_turns VALUES ('running')")
+        self.assertEqual(self.sweep(), {job["job"]: "extended"})
+        self.assertEqual((self.root / "extended").read_text(), job["sandbox"])
+
+    def test_quietrobot_limits(self):
+        self.use_tailscale()
+        self.cli("start", "--cloud", "quietrobot", "@scratch", "-", "codex", code=2)
+        args = ("start", "--cloud", "quietrobot", "--no-login")
+        self.assertIn("scratch", self.cli(*args, "owner/project", "a"*40, "codex", code=1))
+        self.assertIn("VM_POOL_QUIETROBOT_DRIVER", self.cli(*args, "@scratch", "-", "codex", code=1))
+
     def test_house_limits(self):
         self.use_tailscale()
         self.cli("start", "--cloud", "house", "@scratch", "-", "codex", code=2)
