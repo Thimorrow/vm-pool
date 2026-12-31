@@ -585,7 +585,7 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
     let sandbox = need(job.sandbox, "sandbox")?
     if job.house { let _ = hs_call("prepare",sandbox,job.pool,job.job,"",300)? }
     if job.prized { let _ = pz_call("prepare",sandbox,job.pool,job.job,"",300)? }
-    if job.quietrobot { let _ = qr_call("prepare",sandbox,job.pool,job.job,"",300)? }
+    if job.quietrobot { let _ = qr_call(if job.tailscale { "prepare" } else { "prepare-free" },sandbox,job.pool,job.job,"",300)? }
     if job.celesto { ce_prepare(sandbox)? }
     if job.instabox {
         let login = if job.provider == "codex" { "codex login status" }
@@ -611,6 +611,14 @@ priv fn connect(mut job: Job, config: Config) needs { Machine } fails { Fault } 
         }
         job.phase = "checked-out"
         job.save()?
+    }
+    if job.quietrobot && !job.tailscale {
+        job.launched = true
+        job.phase = "ready"
+        job.active = now_text()
+        job.error = .None
+        job.save()?
+        return
     }
     let state = server(job)?
     if state == "stopped" {
@@ -754,12 +762,12 @@ priv fn check_slots(count: u64, exclude: str) needs { std.sys.Env, std.sys.Fs } 
     if total > MAX_WORKERS { fail Fault { message: "a pool can have at most $MAX_WORKERS running workers" } }
 }
 
-pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started needs { Machine } fails { Fault } {
+pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str, api_only: bool) -> Started needs { Machine } fails { Fault } {
     check_target(repo, sha, providers)?
     let config = load_config()?
     if login_free(cloud) {
         if repo != "@scratch" { fail Fault { message: "$cloud accepts scratch jobs only" } }
-        if config.tailscale.is_none() { fail Fault { message: "$cloud requires Tailscale" } }
+        if !api_only && config.tailscale.is_none() { fail Fault { message: "$cloud requires Tailscale" } }
     }
     if cloud == "instabox" {
         if repo != "@scratch" { fail Fault { message: "dedicated InstaBox workers accept trusted scratch jobs only" } }
@@ -767,8 +775,8 @@ pub fn start(repo: str, sha: str, providers: Vec<str>, cloud: str) -> Started ne
         if config.template == "promigence-only" || config.template == "house-only" || config.template == "prized-only" || config.template == "quietrobot-only" || config.template == "celesto-only" || config.template == "anona-only" || config.template == "cubicle-only" || config.template == "instabox-only" || config.template == "heaven-only" { fail Fault { message: "select a cloud or configure Boat" } }
         check_environment(environment_for(repo, config))?
     }
-    if config.tailscale is .Some(path) { check_tailnet(path)? }
-    let forks = fork_all(repo, sha, providers, config, cloud)?
+    if !api_only { if config.tailscale is .Some(path) { check_tailnet(path)? } }
+    let forks = fork_all(repo, sha, providers, config, cloud, api_only)?
     // One process per worker connects them at the same time, each under the lock of its job.
     let program = self_path()?
     let children: Vec<std.sys.IoChild> = []
@@ -808,7 +816,7 @@ pub fn self_path() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fai
 
 priv struct Forks { jobs: Vec<Job>, batch_error: Option<str> }
 
-priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud: str) -> Forks needs { Machine } fails { Fault } {
+priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud: str, api_only: bool) -> Forks needs { Machine } fails { Fault } {
     let guard = pool_lock()?
     defer std.sys.Fs.close_quiet(move guard)
     let jobs: Vec<Job> = []
@@ -841,7 +849,7 @@ priv fn fork_all(repo: str, sha: str, providers: Vec<str>, config: Config, cloud
             sha: sha.clone(), created: now.clone(), phase: "forking", error: .None, sandbox: .None, checkout: .None,
             base: .None, remote_state: .None, port: .None, tunnel_pid: .None, environment: .None, patch: .None,
             patch_sha256: .None, patch_size: .None, collected: .None, sandbox_state: .None, tunnel: .None,
-            linked: .None, active: now, tailscale: config.tailscale.is_some(), instabox: fixed,
+            linked: .None, active: now, tailscale: !api_only && config.tailscale.is_some(), instabox: fixed,
             cubicle_snapshot: cubicle_snapshot.clone(), anona_template: anona_template.clone(), house: cloud == "house", prized: cloud == "prized", quietrobot: cloud == "quietrobot", celesto: cloud == "celesto", promigence_snapshot: promigence_snapshot.clone(),
             heaven_project: project.clone(), heaven_source: source.clone(),
         }
@@ -1007,6 +1015,19 @@ pub fn store_patch(mut job: Job) needs { Machine } fails { Fault } {
 pub enum Activity { Busy(str), Recent, Idle }
 
 pub fn activity(job: Job) -> Activity needs { std.sys.Process } fails { Fault } {
+    if job.quietrobot && !job.tailscale {
+        // Foreground commands hold the job lock. Check for remaining background jobs.
+        let dir = quote(need(job.checkout,"checkout")?)
+        let scan = r##"for p in /proc/[0-9]*; do
+            cwd=$(readlink "$p/cwd" 2>/dev/null) || continue
+            case "$cwd/" in "$1/"*) echo busy; break;; esac
+        done"##
+        let command = "bash -c ${quote(scan)} activity $dir"
+        let reply = qr_call("exec",need(job.sandbox,"sandbox")?,job.pool,job.job,command,30)?
+        if !true_at(reply,"ok") { fail Fault {message:"Quiet Robot activity check failed"} }
+        if !(text_at(reply,"stdout") ?? "").trim().is_empty() { return .Busy("active workspace processes") }
+        return .Idle
+    }
     let result = if channel_request(job,"activity",0) is .Some(info) { info } else { worker(need(job.sandbox, "sandbox")?, "activity", std.json.encode(JobParams { job: job.job.clone() }), 60)? }
     let (.Some(active), .Some(processes)) = (count_at(result, "active"), result.get_view("processes")) else {
         fail Fault { message: "worker returned no activity" }
@@ -1159,4 +1180,22 @@ pub fn close(name: str) -> Closed needs { Machine } fails { Fault } {
     job.error = .None
     job.save()?
     Closed { job: name.clone(), sandbox: job.sandbox.clone(), result, patch: job.patch.clone() }
+}
+
+pub fn qr_exec(name: str, command: str) -> std.json.Value needs { Machine } fails { Fault } {
+    let _ = open_job(name)?
+    let guard = job_lock(name,true)?
+    defer std.sys.Fs.close_quiet(move guard)
+    let job = open_job(name)?
+    if !job.quietrobot || job.tailscale || job.phase!="ready" || job.pool!=load_config()?.pool {
+        fail Fault {message:"expected a ready Quiet Robot API job"}
+    }
+    let dir = quote(need(job.checkout,"checkout")?)
+    let id = need(job.sandbox,"sandbox")?
+    job.active = now_text()
+    job.save()?
+    let answer = qr_call("shell",id,job.pool,job.job,"cd $dir || exit 1\n$command",240)?
+    job.active = now_text()
+    job.save()?
+    answer
 }

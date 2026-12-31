@@ -1,15 +1,22 @@
 set -euo pipefail
 umask 077
+if [[ ${1:-} == prepare-free ]]; then
+  mkdir -p ~/.local/bin
+  if [[ -x ~/.local/bin/vm-pool-worker ]]; then exit 0; fi
+fi
 if test -x ~/.local/bin/vm-pool-worker && test -x ~/.local/bin/t3 && command -v sqlite3 >/dev/null; then exit 0; fi
 mkdir -p ~/.local/bin
 cd "$(mktemp -d)"
+if [[ ${1:-} != prepare-free ]]; then
 (curl -fsSL https://t3.codes/install.sh -o t3.sh &&
 T3CODE_VERSION=0.1.18-nightly.20261223.6670 sh t3.sh) & install_t3=$!
+fi
 curl -fsSL https://github.com/Thimorrow/vm-pool/releases/download/v0.6.0/vm-pool-linux-x86_64.tar.gz -o vm.tar.gz
 echo '08eb4e6a89dc91a22b061156107a74ed3de6182f255fb5644cace34e3a6eb079  vm.tar.gz' | sha256sum -c -
 tar -xOzf vm.tar.gz vm-pool > worker
 chmod 700 worker
 mv worker ~/.local/bin/vm-pool-worker
+if [[ ${1:-} == prepare-free ]]; then exit 0; fi
 # Populate the verified Tailscale cache while T3 installs, without starting a daemon.
 ~/.local/bin/vm-pool-worker worker tailscale_install '{}' >/dev/null &
 cache_ts=$!

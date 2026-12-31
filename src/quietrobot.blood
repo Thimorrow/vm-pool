@@ -31,7 +31,7 @@ pub fn qr_find(mut job: Job) -> bool needs { std.sys.Process, std.sys.Env, std.s
 }
 
 pub fn qr_create(mut job: Job) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random } fails { Fault } {
-    let info = qr_call("create","",job.pool,job.job,"",220)?
+    let info = qr_call(if job.tailscale { "create" } else { "create-free" },"",job.pool,job.job,"",220)?
     let id = text_at(info,"id") ?? ""
     if !id.starts_with("qr_sbx_") || !is_name(id,"_") { fail Fault {message:"invalid Quiet Robot ID"} }
     job.sandbox = .Some(id)

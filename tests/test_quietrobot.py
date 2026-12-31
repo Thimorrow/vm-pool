@@ -47,6 +47,20 @@ class QuietRobotTest(unittest.TestCase):
             self.call("create")
         self.request.assert_called_with("DELETE", "/sandboxes/sbx_abc123")
 
+    def test_free_create(self):
+        self.box["egress"] = {"mode": "allowlist"}
+        self.assertEqual(self.call("create-free"), {"id": "qr_sbx_abc123"})
+        data=self.request.call_args.args[2]
+        self.assertEqual(data["egress"]["mode"], "allowlist")
+        self.assertIn("release-assets.githubusercontent.com",data["egress"]["allow"])
+        self.assertNotIn("env",data)
+
+    def test_shell_refuses_foreign_job(self):
+        self.box["metadata"]["job"]="elsewhere"
+        with self.assertRaises(SystemExit):
+            self.call("shell")
+        self.request.assert_called_once()
+
     def test_foreign_box(self):
         self.box["metadata"]["job"] = "other"
         with self.assertRaises(SystemExit):

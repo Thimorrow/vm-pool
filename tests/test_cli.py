@@ -226,6 +226,22 @@ class CliTest(unittest.TestCase):
         self.assertTrue(job["sandbox"].startswith("qr_sbx_"))
         return job
 
+    def test_quietrobot_api_only(self):
+        self.env["VM_POOL_QUIETROBOT_DRIVER"] = str(HERE / "bin/quietrobot-driver.py")
+        args = ("start", "--cloud", "quietrobot", "--no-login", "--api-only")
+        job = self.cli(*args, "@scratch", "-", "codex")["jobs"][0]
+        self.assertFalse(job["tailscale"])
+        self.assertIsNone(job["environment"])
+        name = job["job"]
+        self.cli("qr-exec", name, "echo hello > sample")
+        self.cli("pause", name)
+        self.cli("qr-exec", name, "echo unexpected", code=1)
+        self.cli("reconnect", name)
+        self.assertEqual(self.cli("qr-exec", name, "cat sample")["stdout"].strip(), "hello")
+        patch = Path(self.cli("collect", name)["patch"])
+        self.assertIn("+hello", patch.read_text())
+        self.assertEqual(self.cli("close", name)["result"], "deleted")
+
     def test_quietrobot_pause_reconnect_close(self):
         job = self.quietrobot()
         Path(job["checkout"], "file").write_text("quietrobot patch")

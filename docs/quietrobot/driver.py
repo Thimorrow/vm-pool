@@ -13,6 +13,10 @@ from pathlib import Path
 API = "https://api.quietrobot.ai/api/v1"
 TEMPLATE = "t3-code"
 SESSION = 3600
+FREE_NETWORK = {"mode":"allowlist","allow":[
+    "github.com","api.github.com","release-assets.githubusercontent.com",
+    "objects.githubusercontent.com","raw.githubusercontent.com","codeload.github.com",
+    "registry.npmjs.org","pypi.org","files.pythonhosted.org"]}
 ID = r"sbx_[a-z0-9]+"
 
 
@@ -60,15 +64,17 @@ def find(pool, job):
     return {"id": "qr_" + matches[0]["id"]} if matches else {}
 
 
-def create(pool, job):
+def create(pool, job, limited=False):
     # Saved (durable): the time limit pauses the sandbox instead of deleting it.
     data = dict(name="vm-pool-" + job, template=TEMPLATE, cpus=2, memoryMb=4096,
                 timeoutSec=SESSION, durable=True, egress={"mode": "open"},
                 metadata={"pool": pool, "job": job})
+    if limited:
+        data["egress"] = FREE_NETWORK
     box = request("POST", "/sandboxes", data, pool + "-" + job, timeout=200)
     if not re.fullmatch(ID, box["id"]):
         sys.exit("Unexpected Quiet Robot sandbox ID")
-    if box["egress"]["mode"] != "open":
+    if not limited and box["egress"]["mode"] != "open":
         request("DELETE", "/sandboxes/" + box["id"])
         sys.exit("Tailscale needs open outbound network; add a card to your Quiet Robot account")
     return {"id": "qr_" + box["id"]}
@@ -169,15 +175,15 @@ def command_action(action, path, seconds):
     if action == "detach":
         return run(path, "bash -c " + shlex.quote(command), seconds, detach=True)
     extra = {}
-    if action == "prepare":
+    if action in ("prepare", "prepare-free"):
         command = Path(__file__).with_name("setup.sh").read_text()
-        command = "bash -c " + shlex.quote(command)
+        command = "bash -c " + shlex.quote(command) + " setup " + action
     if action == "input":
         # The key goes on stdin, which the API does not keep in the command's record.
         command, extra["stdin"] = command.split("\n", 1)
     result = run(path, command, seconds, **extra)
-    if action in ("prepare", "input") and not result["ok"]:
-        if action == "prepare":
+    if action in ("prepare", "prepare-free", "input") and not result["ok"]:
+        if action in ("prepare", "prepare-free"):
             print(result["stderr"][-400:], file=sys.stderr)
         sys.exit("Quiet Robot " + action + " failed")
     return {"ok": result["ok"], "stdout": result["stdout"]}
@@ -189,6 +195,8 @@ def main(action, ref, pool, job, seconds):
         return {}
     if action == "find":
         return find(pool, job)
+    if action == "create-free":
+        return create(pool, job, limited=True)
     if action == "create":
         return create(pool, job)
     if not re.fullmatch("qr_" + ID, ref):
@@ -218,6 +226,9 @@ def main(action, ref, pool, job, seconds):
     # A command would wake a paused sandbox and start billing it.
     if box["status"] != "running":
         sys.exit("Quiet Robot sandbox is not running")
+    if action == "shell":
+        result = run(path, "bash -c " + shlex.quote(sys.stdin.read()), int(seconds))
+        return result
     return command_action(action, path, int(seconds))
 
 
@@ -225,6 +236,16 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main(*sys.argv[1:])))
     except urllib.error.HTTPError as exc:
-        sys.exit(f"Quiet Robot {sys.argv[1]} HTTP {exc.code}")
+        detail = ""
+        if exc.code == 403 and sys.argv[1] in ("create", "create-free"):
+            try:
+                payload = json.loads(exc.read(4096))
+                err = payload.get("error", payload)
+                msg = err.get("message", "") if isinstance(err, dict) else payload.get("message", err)
+                if isinstance(msg, str):
+                    detail = ": " + re.sub(r"qr_\w+", "[redacted]", " ".join(msg.split()))[:250]
+            except (ValueError, AttributeError, OSError):
+                pass
+        sys.exit(f"Quiet Robot {sys.argv[1]} HTTP {exc.code}{detail}")
     except Exception as exc:
         sys.exit(f"Quiet Robot {sys.argv[1]} failed ({type(exc).__name__})")

@@ -16,9 +16,9 @@ def reply(**data):
     raise SystemExit
 
 
-if action in ("plan", "prepare"):
+if action in ("plan", "prepare", "prepare-free"):
     reply()
-if action == "create":
+if action in ("create", "create-free"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -43,7 +43,7 @@ if action == "delete":
 if action == "pause":
     subprocess.run([boat, "--json", "--no-update", "stop", name], check=True, stdout=subprocess.PIPE)
     reply()
-assert action in ("exec", "detach", "input")
+assert action in ("exec", "detach", "input", "shell")
 command = sys.stdin.read()
 if action == "input":
     command, key = command.split("\n", 1)

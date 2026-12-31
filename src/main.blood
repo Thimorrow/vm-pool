@@ -13,7 +13,10 @@ Manage isolated T3 Code workers on Boat, Heaven, Cubicle, Anona, Celesto, Prized
   init --cloud instabox [--tailscale FILE] [--force]
   instabox-workers               list dedicated machines and reservations
   start --cloud heaven [--no-login] @scratch - PROVIDER...
-  init --cloud cubicle|anona|celesto|prized|quietrobot|house|promigence --tailscale FILE
+  init --cloud quietrobot [--tailscale FILE]
+  start --cloud quietrobot --no-login --api-only @scratch - PROVIDER...
+  qr-exec JOB COMMAND            execute a command on an API-only Quiet Robot job
+  init --cloud cubicle|anona|celesto|prized|house|promigence --tailscale FILE
   start --cloud cubicle|anona|celesto|prized|quietrobot|house|promigence --no-login @scratch - PROVIDER...
   start --cloud instabox @scratch - PROVIDER...
   pause JOB                      pause any worker except Boat
@@ -75,7 +78,7 @@ priv fn init(args: Vec<str>) -> str
         }
     }
     if !cloud.is_empty() {
-        if login_free(cloud) && tailscale.is_empty() { fail Usage { message: "$cloud requires --tailscale FILE" } }
+        if login_free(cloud) && cloud != "quietrobot" && tailscale.is_empty() { fail Usage { message: "$cloud requires --tailscale FILE" } }
         if (!login_free(cloud) && cloud != "instabox" && cloud != "heaven") || !template.is_empty() || !environment.is_empty() {
             fail Usage { message: "choose a standalone cloud or a Boat template" }
         }
@@ -100,16 +103,22 @@ priv fn dispatch(args: Vec<str>) -> Report needs { Machine } fails { Fault, Usag
     if verb == "instabox-workers" && args.len() == 1 {
         return Report { json: std.json.encode(instabox_workers(load_config()?)?) }
     }
+    if verb == "qr-exec" && args.len() == 3 {
+        let reply = qr_exec(args[1],args[2])?
+        return Report { json:std.json.encode(reply), ok:true_at(reply,"ok") }
+    }
     if verb == "start" && args.len() >= 6 && args[1] == "--cloud" {
         if login_free(args[2]) && args[3] != "--no-login" { fail Usage { message: "${args[2]} requires --no-login" } }
         if !login_free(args[2]) && args[2] != "heaven" && args[2] != "instabox" && args[2] != "boat" { fail Usage { message: "unknown cloud" } }
         let i: u64 = if (login_free(args[2]) || args[2] == "heaven") && args[3] == "--no-login" { 4 } else { 3 }
+        let api_only = args[2]=="quietrobot" && args[i]=="--api-only"
+        if api_only { i += 1 }
         if args.len() < i + 3 { fail Usage { message: "expected repository, commit and provider" } }
-        let started = start(args[i], args[i+1], args.slice(i+2, args.len()), args[2])?
+        let started = start(args[i], args[i+1], args.slice(i+2, args.len()), args[2], api_only)?
         return Report { json: std.json.encode(started), ok: started.ok }
     }
     if verb == "start" && args.len() >= 4 {
-        let started = start(args[1], args[2], args.slice(3, args.len()), "boat")?
+        let started = start(args[1], args[2], args.slice(3, args.len()), "boat", false)?
         return Report { json: std.json.encode(started), ok: started.ok }
     }
     if verb == "status" && args.len() == 1 {

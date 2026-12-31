@@ -13,7 +13,7 @@ Both workers fetch the same commit from GitHub. `start` launches T3 Code on each
 
 Already using Boat? Give your coding agent [AGENTS.md](AGENTS.md) and ask it to try one scratch worker, show you the patch and close the worker.
 
-Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md), [Prized](docs/prized.md), [House](docs/house.md), [Promigence](docs/promigence.md) and [Quiet Robot](docs/quietrobot.md) workers support login-free scratch jobs over Tailscale.
+Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md), [Prized](docs/prized.md), [House](docs/house.md), [Promigence](docs/promigence.md) and [Quiet Robot](docs/quietrobot.md) workers support login-free scratch jobs over Tailscale. Quiet Robot also supports [API-only jobs on Free](docs/quietrobot.md#api-only-jobs).
 
 Use the optional [persistent worker channel](docs/tailscale.md#persistent-worker-channel) to reuse one Tailscale connection for activity checks and patch transfers.
 
