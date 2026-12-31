@@ -12,6 +12,10 @@ driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
 
 
+def page(stdout, done, code=None, **extra):
+    return dict(stdout=stdout, stderr="", out=len(stdout), err=0, done=done, exitCode=code, **extra)
+
+
 class QuietRobotTest(unittest.TestCase):
     def setUp(self):
         mocked = patch.object(driver, "request")
@@ -69,20 +73,49 @@ class QuietRobotTest(unittest.TestCase):
         self.assertEqual(self.call("state"), {"gone": True})
 
     def test_input_is_stdin(self):
-        self.request.side_effect = [self.box, {"status": "completed", "exitCode": 0}]
+        self.answers(page("", done=True, code=0))
         with patch("sys.stdin", io.StringIO("cat >/dev/null\nONE_USE")):
             self.call("input")
-        data = self.request.call_args.args[2]
+        data = self.request.call_args_list[1].args[2]
         self.assertEqual(data["stdin"], "ONE_USE")
         self.assertNotIn("ONE_USE", data["cmd"])
 
-    def test_long_command_is_followed(self):
-        running = {"status": "running", "id": "exe_1", "exitCode": None}
-        done = {"status": "completed", "id": "exe_1", "exitCode": 0, "stdout": "ok"}
-        self.request.side_effect = [self.box, running, done]
-        with patch("sys.stdin", io.StringIO("sleep 100")), patch.object(driver.time, "sleep"):
-            self.assertEqual(self.call("exec"), {"ok": True, "stdout": "ok"})
-        self.request.assert_called_with("GET", "/executions/exe_1")
+    def answers(self, *pages, status="running"):
+        self.request.side_effect = [self.box, {"status": status, "id": "exe_1"}, *pages]
+
+    def command(self, action="exec", seconds="600"):
+        with patch("sys.stdin", io.StringIO("true")):
+            return driver.main(action, "qr_sbx_abc123", "p", "j", seconds)
+
+    def test_output_is_read_to_the_end(self):
+        self.answers(page("a" * 262144, done=False), page("tail", done=True, code=0),
+                     page("", done=True, code=0))
+        result = self.command()
+        self.assertEqual(result, {"ok": True, "stdout": "a" * 262144 + "tail"})
+        start = self.request.call_args_list[1].args[2]
+        self.assertEqual((start["background"], start["timeoutMs"]), (True, 600000))
+        self.assertIn("out=262144&", self.request.call_args_list[3].args[1])
+
+    def test_time_limit_is_named(self):
+        self.answers(page("", done=True, code=137, timedOut=True))
+        with self.assertRaisesRegex(SystemExit, "600 s time limit"):
+            self.command()
+
+    def test_dropped_output_is_refused(self):
+        self.answers(page("x", done=True, code=0, missed=5))
+        with self.assertRaisesRegex(SystemExit, "dropped"):
+            self.command()
+
+    def test_held_start_is_not_reported_as_started(self):
+        for action in ("detach", "exec"):
+            self.answers(status="pending_approval")
+            with self.assertRaisesRegex(SystemExit, "holds"):
+                self.command(action)
+
+    def test_detached_start(self):
+        self.answers()
+        self.assertEqual(self.command("detach"), {"started": True})
+        self.assertNotIn("timeoutMs", self.request.call_args.args[2])
 
 
 if __name__ == "__main__":

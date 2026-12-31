@@ -235,6 +235,17 @@ class CliTest(unittest.TestCase):
         self.assertIn("quietrobot patch", patch.read_text())
         self.assertEqual(self.cli("close", job["job"])["result"], "deleted")
 
+    def test_quietrobot_channel_runs_on_the_worker(self):
+        channel = self.root / "channel"
+        channel.mkdir()
+        (channel / "channel.cjs").write_text('if (process.argv[2] === "launch") console.log("k".repeat(60))')
+        (channel / "worker-channel.cjs").write_text("// WORKER_CHANNEL")
+        self.env["VM_POOL_CHANNEL_DIR"] = str(channel)
+        self.quietrobot()
+        calls = [json.loads(line) for line in (self.root / "calls").read_text().splitlines()]
+        started = [call for call in calls if "WORKER_CHANNEL" in call[-1]]
+        self.assertEqual([call[:2] for call in started], [["exec", "--detach"]])
+
     def test_quietrobot_only_busy_workers_are_extended(self):
         job = self.quietrobot()
         (self.root / "expiry").write_text(self.ago(minutes=-9))

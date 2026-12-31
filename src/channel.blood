@@ -41,7 +41,7 @@ pub fn channel_start(job: Job, ip: str) needs { Machine } fails { Fault } {
         let _ = heaven(job.heaven_project,["exec",id.clone(),"--detach","--","runuser -u user -- bash -ec ${quote(cmd)}"])?
     } else if job.instabox {
         let _ = ib(["exec",id.clone(),"--background","--",cmd.clone()])?
-    } else if job.house || job.prized || job.celesto || !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || !job.promigence_snapshot.is_empty() {
+    } else if job.house || job.prized || job.quietrobot || job.celesto || !job.cubicle_snapshot.is_empty() || !job.anona_template.is_empty() || !job.promigence_snapshot.is_empty() {
         detach(job,cmd)?
     } else {
         let _ = boat(["exec","--detach",id.clone(),cmd.clone()],60)?

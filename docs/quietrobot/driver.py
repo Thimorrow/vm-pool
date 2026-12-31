@@ -127,28 +127,47 @@ def pause(path, status):
     return {}
 
 
-def run(path, command, seconds, **extra):
-    data = {"cmd": 'cd "$HOME" && export PATH="$HOME/.local/bin:$PATH" && ' + command, **extra}
-    if not extra.get("background"):
-        data["timeoutMs"] = max(1, min(seconds, 300)) * 1000
-    result = request("POST", path + "/exec", data, timeout=seconds + 20)
-    if extra.get("background"):
-        return {"started": bool(result["id"])}
-    if result["status"] == "pending_approval":
+def follow(execution, seconds):
+    # A plain run keeps only the first 64 KB of output. A background run keeps it all
+    # (up to 2 MB unread), handed out in pages.
+    limit = time.monotonic() + seconds + 30
+    url = "/executions/" + execution + "/output?out={out}&err={err}&wait=25000"
+    text = {"stdout": "", "stderr": ""}
+    seen = {"out": 0, "err": 0}
+    while time.monotonic() < limit:
+        page = request("GET", url.format(**seen))
+        if page.get("missed"):
+            sys.exit("Quiet Robot dropped part of the command output")
+        for name in text:
+            text[name] += page.get(name) or ""
+        seen = {name: page[name] for name in seen}
+        if page["done"] and not (page.get("stdout") or page.get("stderr")):
+            return page, text
+    sys.exit("Quiet Robot command did not finish in time")
+
+
+def run(path, command, seconds, detach=False, **extra):
+    data = {"cmd": 'cd "$HOME" && export PATH="$HOME/.local/bin:$PATH" && ' + command,
+            "background": True, **extra}
+    if not detach:
+        data["timeoutMs"] = max(1, seconds) * 1000
+    started = request("POST", path + "/exec", data)
+    if started["status"] == "pending_approval":
         sys.exit("An approval rule of your organization holds this command")
-    # The API answers after 90 seconds even when the command is still running.
-    limit = time.monotonic() + seconds
-    while result["status"] == "running" and time.monotonic() < limit:
-        time.sleep(2)
-        result = request("GET", "/executions/" + result["id"])
-    return {"ok": result.get("exitCode") == 0, "stdout": result.get("stdout") or "",
-            "stderr": result.get("stderr") or ""}
+    if detach:
+        return {"started": bool(started["id"])}
+    end, text = follow(started["id"], seconds)
+    if end.get("timedOut"):
+        sys.exit(f"Quiet Robot stopped the command at its {seconds} s time limit")
+    if end.get("exitCode") is None:
+        sys.exit(f"Quiet Robot command ended without a result ({end.get('endReason')})")
+    return {"ok": end["exitCode"] == 0, **text}
 
 
 def command_action(action, path, seconds):
     command = sys.stdin.read()
     if action == "detach":
-        return run(path, "bash -c " + shlex.quote(command), seconds, background=True)
+        return run(path, "bash -c " + shlex.quote(command), seconds, detach=True)
     extra = {}
     if action == "prepare":
         command = Path(__file__).with_name("setup.sh").read_text()

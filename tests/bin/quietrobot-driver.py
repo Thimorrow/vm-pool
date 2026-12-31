@@ -52,4 +52,6 @@ args = [boat, "--json", "--no-update", "exec"]
 if action == "detach":
     args.append("--detach")
 data = json.loads(subprocess.run([*args, name, command], capture_output=True, text=True).stdout)
-reply(ok=data.get("exitCode", 0) == 0, stdout=data.get("stdout", ""), started="processId" in data)
+if "error" in data or data.get("ok") is False:
+    sys.exit(f"Quiet Robot {action} failed: {data.get('error')}")
+reply(ok=data.get("exitCode") == 0, stdout=data.get("stdout", ""), started="processId" in data)
