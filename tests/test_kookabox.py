@@ -65,7 +65,7 @@ class KookaBoxTest(unittest.TestCase):
 
     def test_no_implicit_wake(self):
         for status in ("paused", "sleeping", "stopped"):
-            self.box["status"] = status
+            self.box.update(status=status, programs_saved=status == "paused")
             self.assertEqual(self.call("state"), {"state": "archived", "until": ""})
             for action in ("exec", "detach", "input", "prepare", "extend"):
                 with self.assertRaises(SystemExit):
@@ -89,15 +89,16 @@ class KookaBoxTest(unittest.TestCase):
         self.call("pause")
         self.assertEqual(self.request.call_args.args, ("POST", BOX + "/stop"))
 
-    def test_failed_stop_leaves_the_pause_to_the_next_sweep(self):
+    def test_failed_stop_is_repeated_by_the_next_state_check(self):
         unsaved = dict(self.box, status="paused")
         broken = HTTPError(driver.API, 502, "broken", {}, None)
-        self.request.side_effect = [self.box, unsaved, broken, self.box]
-        with self.assertRaisesRegex(SystemExit, "runs again"):
+        self.request.side_effect = [self.box, unsaved, broken]
+        with self.assertRaises(HTTPError):
             self.call("pause")
-        self.assertEqual(self.request.call_args.args, ("POST", BOX + "/resume"))
+        self.request.side_effect = [unsaved, broken]
+        self.assertEqual(self.call("state")["state"], "stopping")
         self.request.side_effect = [unsaved, dict(self.box, status="stopped")]
-        self.call("pause")
+        self.assertEqual(self.call("state")["state"], "archived")
         self.assertEqual(self.request.call_args.args, ("POST", BOX + "/stop"))
 
     def test_deleted(self):

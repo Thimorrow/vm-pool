@@ -87,7 +87,18 @@ def create(pool, job):
     return {"id": "kb_" + box["id"]}
 
 
-def state_of(box):
+def unsaved(box):
+    # No room to save the memory: such a box is billed like a running one. Keep the files only.
+    return box["status"] == "paused" and not box.get("programs_saved")
+
+
+def state_of(path, box):
+    if unsaved(box):
+        # A pause whose stop failed. Finish it here, because every sweep asks for the state.
+        try:
+            box = request("POST", path + "/stop", timeout=50)
+        except (SystemExit, OSError):
+            return {"state": "stopping", "until": ""}
     names = {"running": "idle", "paused": "archived", "sleeping": "archived", "stopped": "archived"}
     until = ""
     # The time limit stands still while a box is off.
@@ -109,14 +120,8 @@ def resume(path, status):
 def pause(path, box):
     if box["status"] == "running":
         box = request("POST", path + "/pause", timeout=200)
-    if box["status"] == "paused" and not box.get("programs_saved"):
-        # No room to save the memory: such a box is billed like a running one. Keep the files only.
-        try:
-            box = request("POST", path + "/stop", timeout=200)
-        except (SystemExit, OSError):
-            # Run again, so that the pool sees an unfinished pause and the next sweep repeats it.
-            request("POST", path + "/resume", timeout=200)
-            sys.exit("KookaBox could not stop the box; it runs again")
+    if unsaved(box):
+        box = request("POST", path + "/stop", timeout=200)
     if box["status"] not in ("paused", "sleeping", "stopped"):
         sys.exit("KookaBox pause not confirmed")
     return {}
@@ -217,7 +222,7 @@ def main(action, ref, pool, job, seconds):
             pool and box["metadata"] != {"pool": pool, "job": job}):
         sys.exit("KookaBox ownership check failed")
     if action == "state":
-        return state_of(box)
+        return state_of(path, box)
     if action == "delete":
         return delete(path)
     if action == "resume":
