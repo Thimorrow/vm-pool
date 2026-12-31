@@ -61,6 +61,7 @@ priv fn sweep_job(mut job: Job, config: Config) -> str needs { Machine } fails {
     if job.launched {
         match activity(job)? {
             .Busy(_) => {
+                if job.kookabox { kb_keep_awake(job)? }
                 job.active = now_text()
                 job.save()?
                 return action

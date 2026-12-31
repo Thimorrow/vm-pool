@@ -43,6 +43,11 @@ pub fn kb_action(job: Job, config: Config, action: str) needs { std.sys.Process 
     let _ = kb_call(action,need(job.sandbox,"KookaBox box")?,job.pool,job.job,"",220)?
 }
 
+/// A box falls asleep an hour after its last command. An activity check through the channel does not count as one.
+pub fn kb_keep_awake(job: Job) needs { std.sys.Process } fails { Fault } {
+    if !true_at(kb_call("exec",need(job.sandbox,"KookaBox box")?,job.pool,job.job,"true",30)?,"ok") { fail Fault {message:"KookaBox box did not answer"} }
+}
+
 pub fn kb_detach(id: str, command: str) needs { std.sys.Process } fails { Fault } {
     if !true_at(kb_call("detach",id,"","",command,60)?,"started") { fail Fault {message:"KookaBox process did not start"} }
 }

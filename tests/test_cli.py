@@ -302,6 +302,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.sweep(), {job["job"]: "extended"})
         self.assertEqual((self.root / "extended").read_text(), job["sandbox"])
 
+    def test_kookabox_only_busy_workers_are_kept_awake(self):
+        job = self.kookabox()
+        old, kept = self.ago(minutes=20), self.root / "kept-awake"
+        self.sql(job, "INSERT INTO orchestration_v2_projection_provider_turns VALUES ('running')")
+        self.assertEqual(self.sweep(), {})
+        self.assertFalse(kept.exists())
+        self.edit(self.record(job), active=old)
+        (self.root / "asleep").touch()
+        self.sweep()
+        record = json.loads(self.record(job).read_text())
+        self.assertEqual(record["active"], old)
+        self.assertIn("sweep: ", record["error"])
+        (self.root / "asleep").unlink()
+        self.sweep()
+        self.assertEqual(kept.read_text(), job["sandbox"])
+        self.assertNotEqual(json.loads(self.record(job).read_text())["active"], old)
+
     def test_kookabox_limits(self):
         self.use_tailscale()
         self.cli("start", "--cloud", "kookabox", "@scratch", "-", "codex", code=2)

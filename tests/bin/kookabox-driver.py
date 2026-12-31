@@ -45,6 +45,10 @@ if action == "pause":
     reply()
 assert action in ("exec", "detach", "input")
 command = sys.stdin.read()
+if action == "exec" and command == "true":
+    if (root / "asleep").exists():
+        sys.exit("KookaBox box is not running")
+    (root / "kept-awake").write_text(name)
 if action == "input":
     command, key = command.split("\n", 1)
     command = f"printf %s '{key}' | ( {command} )"

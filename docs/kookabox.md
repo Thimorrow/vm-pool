@@ -28,6 +28,6 @@ A free account can run boxes with 2 GB of memory in total, so one worker of the 
 
 A paused box keeps its files and usually its running programs. If the server has no room to save the programs, the pool stops the box instead, so that it is not billed as running, and `reconnect` starts T3 again.
 
-A box falls asleep after an hour without use, which works like a pause. An agent that waits for its model does not count as use, but the checks of a sweep do, so [run the background service](../README.md#pause-and-resume) for long jobs. Use `reconnect` to wake a sleeping worker.
+A box falls asleep after an hour without use, which works like a pause. An agent that waits for its model does not count as use. A sweep keeps a busy worker awake with a small command, also with the [persistent channel](tailscale.md), so [run the background service](../README.md#pause-and-resume) for long jobs. Use `reconnect` to wake a sleeping worker.
 
 Each session lasts four hours, and a sweep starts a new one while the agent is busy. At the time limit the box stops and keeps its files; it is not deleted. Running boxes are free during the open beta and will be billed later. See [pricing](https://kookabox.dev/pricing). Close jobs when finished to release storage.

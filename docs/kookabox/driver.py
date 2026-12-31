@@ -14,7 +14,7 @@ API = "https://api.kookabox.dev/v1"
 IMAGE = "coding-agents"
 # A box that everyone forgot stops after this long. A sweep extends busy ones.
 SESSION = 4 * 3600
-# The longest a free account may choose. Commands count as use, so sweeps keep a busy worker awake.
+# The longest a free account may choose. Commands count as use, so a sweep sends one to a busy worker.
 SLEEP = 3600
 ID = r"[a-f0-9]{6,64}"
 
