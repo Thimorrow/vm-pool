@@ -15,6 +15,8 @@ Already using Boat? Give your coding agent [AGENTS.md](AGENTS.md) and ask it to 
 
 Temporary [Cubicle](docs/cubicle.md), [Anona](docs/anona.md), [Celesto](docs/celesto.md), [Prized](docs/prized.md), [Tangle](docs/tangle.md), [House](docs/house.md), [Promigence](docs/promigence.md) and [Quiet Robot](docs/quietrobot.md) workers support login-free scratch jobs over Tailscale. Quiet Robot also supports [API-only jobs on Free](docs/quietrobot.md#api-only-jobs).
 
+[Devsky](docs/devsky.md) can reserve an existing free Small VM for scratch commands over the Agent API. It does not create a VM or link a T3 session.
+
 Use the optional [persistent worker channel](docs/tailscale.md#persistent-worker-channel) to reuse one Tailscale connection for activity checks and patch transfers.
 
 ## Install

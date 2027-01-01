@@ -1,0 +1,12 @@
+namespace vm_pool
+
+
+pub fn ds_call(action: str, id: str, pool: str, job: str, input: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { Fault } {
+    let script = r##"exec python3 -I "${VM_POOL_DEVSKY_DRIVER:?set VM_POOL_DEVSKY_DRIVER to docs/devsky/driver.py}" "$@""##
+    let result = run(["/bin/sh","-c",script,"devsky",action.clone(),id.clone(),pool.clone(),job.clone(),"$seconds"],seconds+75,.Some(input.clone()))?
+    if !succeeded(result) {
+        let detail = result.stderr.trim().clone()
+        fail Fault {message:"Devsky $action failed: $detail"}
+    }
+    parse(result.stdout,"Devsky")?
+}

@@ -48,6 +48,7 @@ pub struct Job {
     pub house: bool = false
     pub prized: bool = false
     pub tangle: bool = false
+    pub devsky: bool = false
     pub quietrobot: bool = false
     pub celesto: bool = false
     pub promigence_snapshot: str = ""

@@ -206,6 +206,34 @@ class CliTest(unittest.TestCase):
         self.box(job).unlink()
         self.assertEqual(self.cli("close", job["job"])["result"], "already gone")
 
+    def test_devsky_lifecycle(self):
+        self.env["VM_POOL_DEVSKY_DRIVER"] = str(HERE / "bin/devsky-driver.py")
+        args = ("start", "--cloud", "devsky", "--no-login", "@scratch", "-", "codex")
+        job = self.cli(*args)["jobs"][0]
+        self.assertTrue(job["devsky"])
+        self.assertFalse(job["tailscale"])
+        name = job["job"]
+        self.cli("devsky-exec", name, "echo hello > sample && head -c 260000 /dev/urandom > blob")
+        self.assertIn("already reserved", self.cli(*args, code=1))
+        self.assertEqual(self.cli("pause", name)["phase"], "paused")
+        self.cli("devsky-exec", name, "false", code=1)
+        self.assertEqual(self.cli("reconnect", name)["phase"], "ready")
+        self.assertEqual(self.cli("devsky-exec", name, "cat sample")["stdout"], "hello\n")
+        patch = Path(self.cli("collect", name)["patch"])
+        self.assertIn("+hello", patch.read_text())
+        self.assertGreater(patch.stat().st_size, 262144)
+        self.assertEqual(self.cli("close", name)["result"], "released")
+
+    def test_devsky_limits(self):
+        self.env["VM_POOL_DEVSKY_DRIVER"] = str(HERE / "bin/devsky-driver.py")
+        args = ("start", "--cloud", "devsky")
+        self.cli(*args, "@scratch", "-", "codex", code=2)
+        self.cli(*args, "--no-login", "owner/project", "a"*40, "codex", code=1)
+        for flag in ("waiting", "paid"):
+            (self.root / flag).touch()
+            self.assertIn("free Devsky", self.cli(*args, "--no-login", "@scratch", "-", "codex", code=1))
+            (self.root / flag).unlink()
+
     def test_tangle_lifecycle(self):
         self.use_tailscale()
         self.env["VM_POOL_TANGLE_DRIVER"] = str(HERE / "bin/tangle-driver.mjs")
